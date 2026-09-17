@@ -331,11 +331,13 @@ for the whole session — full deflection never quite reaches 1.0.
 
 ## 3. Low latency audio output (AAudio)
 
-Off by default. The first item is what makes this safe to ship; the rest only matter once
-it is switched on.
+The setting is off by default, but since section 44 a box that denies AudioTrack the fast path
+gets AAudio without it. On the Homatics, "setting on" below therefore describes the default, and
+turning the setting off no longer avoids AAudio there.
 
-- [X] **Setting off: audio behaviour is byte-for-byte unchanged.** No new logging, no
-      change in latency, no change in device selection.
+- [X] **Setting off, on a box that grants AudioTrack the fast path: audio behaviour is
+      unchanged.** No change in latency, no change in device selection. *(Ticked before section
+      44, when it held for every box. Section 44 has the check that repeats it on the Shield.)*
 - [x] Setting on, **stereo**: audio plays, and stays in sync across a long session — 30+
       minutes — with no dropouts, crackle or drift. *(Verified on the Homatics Box R 4K.)*
 - [ ] Setting on, **5.1 or 7.1**: **every speaker produces sound.** Use Windows'
@@ -348,8 +350,8 @@ it is switched on.
       condition is `Recovered AAudio stream after device disconnect` in logcat, with a sane
       frame buffer size on the line. **This is the check that matters most**, because if native
       recovery fails there is now no second line of defence: the session stays silent until the
-      user turns the setting off. That is deliberate, but it makes this path the one that has
-      to work.
+      next stream, and on the Homatics turning the setting off does not avoid it. That is
+      deliberate, but it makes this path the one that has to work.
 - [ ] Setting on, **leave a stream and start another, ten times**, on the Shield with a display
       mode switch in play. Leaving switches the mode back, which disconnects the audio output just
       as the session is torn down. On 2026-12-29 that crashed the app once in five exits
@@ -387,16 +389,16 @@ it is switched on.
 > and an order of magnitude more discarded audio for it. Keep the feature for the Homatics, not
 > for that box.
 >
-> **The consequence, recorded rather than acted on:** `DEFAULT_ENABLE_AAUDIO` is false, so the
-> Homatics currently ships with roughly 170 ms of audio latency by default, fixable only by a
-> setting most users will never find. Both paths report their granted mode, so detecting the
-> downgrade and switching automatically is possible rather than hypothetical. Not implemented —
-> changing the default would make the Shield slightly worse, and picking per device needs more
-> hardware time than has gone into it.
+> **The consequence:** with `DEFAULT_ENABLE_AAUDIO` false, the Homatics shipped with roughly
+> 170 ms of audio latency by default, fixable only by a setting most users will never find.
+> `LowLatencyAudioRenderer` now reads back the mode AudioTrack was granted and switches to AAudio
+> when it is not the fast path. The default itself stays false, because AAudio is slightly worse
+> on the Shield. Not yet confirmed on either box; section 44 has the checks.
 >
-> Source: commit `810858bf` on `feature/audio-observability`, which also carries the readback
-> instrumentation the measurement depends on. That instrumentation is **not** on main, so
-> reproducing these numbers here means building that branch.
+> Source: commit `810858bf` on `feature/audio-observability`, which also carries the output
+> latency instrumentation the measurement depends on. That instrumentation is **not** on main, so
+> reproducing these numbers here means building that branch. Main logs only the granted buffer
+> size and performance mode, on the `Audio track configuration` line.
 
 ---
 

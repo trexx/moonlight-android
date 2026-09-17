@@ -80,9 +80,9 @@ Taken on an Android TV box streaming Steam from Sunshine.
 
 #### Audio
 
-* **Low-latency AAudio output** (opt-in) for boxes that refuse AudioTrack's fast path — a
-  lock-free ring buffer feeding the realtime callback, surround masks passed straight through,
-  AudioTrack as the fallback.
+* **Low-latency AAudio output**, used automatically on boxes that refuse AudioTrack's fast path
+  and available as a setting on the rest — a lock-free ring buffer feeding the realtime callback,
+  surround masks passed straight through, AudioTrack as the fallback.
 * **Continuous audio** (opt-in) keeps a Sunshine host sending during silence, so a quiet stream
   and a dead one no longer look the same.
 * libopus 1.6.1.
