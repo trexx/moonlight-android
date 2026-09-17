@@ -1723,9 +1723,10 @@ adb shell "cat /proc/$PID/task/<TID>/schedstat"   # field 1 = sum_exec_runtime, 
 - [ ] `simpleperf` shows the `SetByteArrayRegion` frame beneath `BridgeDrSubmitDecodeUnit` present
       in a `HEAD~1` profile and **absent** at `HEAD`. A frame disappearing is unambiguous in a way a
       sub-percent timing delta is not; this is the primary evidence.
-      *Blocked. Release builds are not `profileable`, so simpleperf refuses them, and debug builds
-      are useless for this because ART forces CheckJNI on for any debuggable app — see below.
-      Needs `<profileable android:shell="true"/>` in the manifest and a rebuild of both sides.*
+      *Not run yet. Release builds were not `profileable` when this was written, so simpleperf
+      refused them, and debug builds are useless for this because ART forces CheckJNI on for any
+      debuggable app — see below. The manifest now declares `<profileable android:shell="true"/>`;
+      the `HEAD~1` side still needs a rebuild with that line added.*
 - [x] Paired `schedstat` runs (5 per build, alternating, fixed 300 s, fixed scene, overlay state
       identical) report a mean and a spread. **If the spread swallows the difference, say exactly
       that** — per CLAUDE.md, a metric that can be wrong is worse than no metric.
@@ -1816,7 +1817,8 @@ adb shell "for t in /proc/$PID/task/*; do printf '%s %s %s\n' \$(basename \$t) \
 ```
 
 `schedstat` field 1 is `sum_exec_runtime` in ns and is readable from a plain `adb shell` even for a
-non-debuggable release build, which is what makes this the only performance method available here.
+non-debuggable release build, which made it the only performance method available here before the
+manifest declared `profileable`.
 
 ### 15.7 Known gaps
 
