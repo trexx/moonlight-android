@@ -3928,6 +3928,16 @@ Shield's decoders advertise it too, so there the change adds `KEY_PRIORITY`.
 - [ ] `Input dequeues over 20 ms` in the end-of-stream summary is no higher than before. The Shield had
       four of 20 to 151 ms at the start of a stream on 2027-01-01, before this change.
 
+### Decoder asked for the stream's operating rate — both boxes
+
+An experiment, in a commit of its own. Nobody knows yet whether either decoder acts on it; remove it if
+neither does.
+
+- [ ] `Decoder configuration try: 0` still succeeds. On the Shield, note whether logcat has ACodec's
+      `failed to set operating rate`, which is harmless.
+- [ ] **Section 28's percentiles over the first ten seconds of a stream**, with and without this commit.
+      The point is that the decoder picks its clock at the start instead of working up to it.
+
 ### Native stream threads at `THREAD_PRIORITY_DISPLAY` — both boxes, the Homatics first
 
 - [ ] **They moved.** `adb shell ps -T -l -p $(adb shell pidof com.limelight.unofficial)` during a stream:
