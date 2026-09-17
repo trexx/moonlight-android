@@ -154,6 +154,8 @@ Robolectric:
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
   empty result, because `XmlPullParserException` cannot be constructed under the stubbed
   android.jar, so `NvHTTP` throws.
+- `ControllerButtonKeys` — which keycodes `handleButtonUp()` maps, so its minimum-hold sleep can be
+  skipped for the rest; split from `ControllerHandler`.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 
