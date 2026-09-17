@@ -183,9 +183,22 @@ public class ShortcutHelper {
         }
     }
 
-    /** Creates a host's app list shortcut once that host has actually been reachable. */
+    // The poll listener calls createAppViewShortcutForOnlineHost() on every result - every 1.5 s
+    // per paired host - and each call was several ShortcutManager round trips into system_server,
+    // for a shortcut whose only variable content is the host's name.
+    private final HostShortcutNames shortcutNamesWritten = new HostShortcutNames();
+
+    /**
+     * Creates a host's app list shortcut once that host has actually been reachable.
+     *
+     * <p>Once per host per session unless its name changes, since nothing else on the shortcut
+     * can, or {@link #disableComputerShortcut} disabled it in between. The first call still does
+     * the full create-or-update, so a shortcut removed by the launcher between sessions comes back.
+     */
     public void createAppViewShortcutForOnlineHost(ComputerDetails details) {
-        createAppViewShortcut(details, false, false);
+        if (shortcutNamesWritten.needsWrite(details.uuid, details.name)) {
+            createAppViewShortcut(details, false, false);
+        }
     }
 
     private String getShortcutIdForGame(ComputerDetails computer, NvApp app) {
@@ -225,6 +238,9 @@ public class ShortcutHelper {
 
     /** Disables a host's shortcuts with a reason the launcher shows if the user taps them. */
     public void disableComputerShortcut(ComputerDetails computer, CharSequence reason) {
+        // Or a host that is added or paired again this session would keep a disabled shortcut
+        shortcutNamesWritten.forget(computer.uuid);
+
         WORKER.execute(() -> {
             tvChannelHelper.deleteChannel(computer);
 

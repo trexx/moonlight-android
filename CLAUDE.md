@@ -156,6 +156,8 @@ Robolectric:
   android.jar, so `NvHTTP` throws.
 - `ControllerButtonKeys` — which keycodes `handleButtonUp()` maps, so its minimum-hold sleep can be
   skipped for the rest; split from `ControllerHandler`.
+- `HostShortcutNames` — when a host's launcher shortcut has to be written again; split from
+  `ShortcutHelper`, which needs an `Activity`.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 
