@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
+import android.os.Process;
 import android.os.SystemClock;
 
 import com.limelight.LimeLog;
@@ -96,6 +97,11 @@ public class ProConController extends AbstractController {
      */
     private Thread createInputThread() {
         return new Thread(() -> {
+            // This thread carries every report from the pad to the host, and it ran at the default
+            // nice value. DISPLAY (-4) puts it ahead of background work while staying below the
+            // renderer thread's URGENT_DISPLAY (-8): a late frame costs more than a late report.
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+
             // The controller isn't ready to answer commands the instant it enumerates.
             try {
                 Thread.sleep(1000);
