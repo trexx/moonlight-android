@@ -36,8 +36,6 @@ import com.limelight.LimeLog;
  */
 public class MediaCodecHelper {
 
-    private static final List<String> preferredDecoders;
-
     private static final List<String> blacklistedDecoderPrefixes;
     private static final List<String> blacklistedAdaptivePlaybackPrefixes;
     private static final List<String> whitelistedHevcDecoders;
@@ -50,9 +48,6 @@ public class MediaCodecHelper {
     private static final List<String> amlogicDecoderPrefixes;
     private static final List<String> amlogicCodec2DecoderPrefixes;
     private static final List<String> knownVendorLowLatencyOptions;
-
-    public static final boolean SHOULD_BYPASS_SOFTWARE_BLOCK =
-            Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("cheets") || Build.BRAND.equals("Android-x86");
 
     private static boolean isAmlogicRfiSafe = false;
     // Whether this Amlogic platform's HEVC decoder can be trusted at all. Fire OS is confirmed
@@ -71,19 +66,12 @@ public class MediaCodecHelper {
     }
 
     static {
-        preferredDecoders = new LinkedList<>();
-    }
-    
-    static {
         blacklistedDecoderPrefixes = new LinkedList<>();
 
-        // Blacklist software decoders that don't support H264 high profile except on systems
-        // that are expected to only have software decoders (like emulators).
-        if (!SHOULD_BYPASS_SOFTWARE_BLOCK) {
-            blacklistedDecoderPrefixes.add("omx.google");
-            blacklistedDecoderPrefixes.add("AVCDecoder");
-
-        }
+        // Blacklist software decoders that don't support H264 high profile. Upstream lets them
+        // through on emulators, which this app never runs on.
+        blacklistedDecoderPrefixes.add("omx.google");
+        blacklistedDecoderPrefixes.add("AVCDecoder");
 
         // Force these decoders disabled because:
         // 1) They are software decoders, so the performance is terrible
@@ -102,33 +90,15 @@ public class MediaCodecHelper {
     static {
         whitelistedHevcDecoders = new LinkedList<>();
 
-        // Allow software HEVC decoding in the official AOSP emulator
-        if (Build.HARDWARE.equals("ranchu")) {
-            whitelistedHevcDecoders.add("omx.google");
-        }
-
         // Exynos seems to be the only HEVC decoder that works reliably
         whitelistedHevcDecoders.add("omx.exynos");
 
         // On Darcy (Shield 2017), HEVC runs fine with no fixups required. For some reason,
         // other X1 implementations require bitstream fixups. However, since numReferenceFrames
         // has been supported in GFE since late 2017, we'll go ahead and enable HEVC for all
-        // device models.
-        //
-        // NVIDIA does partial HEVC acceleration on the Shield Tablet. I don't know
-        // whether the performance is good enough to use for streaming, but they're
-        // using the same omx.nvidia.h265.decode name as the Shield TV which has a
-        // fully accelerated HEVC pipeline. AFAIK, the only K1 devices with this
-        // partially accelerated HEVC decoder are the Shield Tablet and Xiaomi MiPad,
-        // so I'll check for those here.
-        //
-        // In case there are some that I missed, I will also exclude pre-Oreo OSes since
-        // only Shield ATV got an Oreo update and any newer Tegra devices will not ship
-        // with an old OS like Nougat.
-        if (!Build.DEVICE.equalsIgnoreCase("shieldtablet") &&
-                !Build.DEVICE.equalsIgnoreCase("mocha")) {
-            whitelistedHevcDecoders.add("omx.nvidia");
-        }
+        // device models. Upstream excludes the Shield Tablet and Xiaomi MiPad, whose Tegra K1
+        // only partially accelerates HEVC under the same decoder name; both are tablets.
+        whitelistedHevcDecoders.add("omx.nvidia");
 
         // Plot twist: On newer Sony devices (BRAVIA_ATV2, BRAVIA_ATV3_4K, BRAVIA_UR1_4K) the H.264 decoder crashes
         // on several configurations (> 60 FPS and 1440p) that work with HEVC, so we'll whitelist those devices for HEVC.
@@ -294,13 +264,9 @@ public class MediaCodecHelper {
             if (configInfo.reqGlEsVersion >= 0x30000) {
                 LimeLog.info("Added omx.nvidia/c2.nvidia to reference frame invalidation support list");
                 refFrameInvalidationAvcPrefixes.add("omx.nvidia");
-
-                // Exclude HEVC RFI on Pixel C and Tegra devices prior to Android 11. Misbehaving RFI
-                // on these devices can cause hundreds of milliseconds of latency, so it's not worth
-                // using it unless we're absolutely sure that it will not cause increased latency.
-                if (!Build.DEVICE.equalsIgnoreCase("dragon")) {
-                    refFrameInvalidationHevcPrefixes.add("omx.nvidia");
-                }
+                // Upstream excludes HEVC RFI on the Pixel C ("dragon"), where it misbehaves to the
+                // tune of hundreds of milliseconds; that is a tablet.
+                refFrameInvalidationHevcPrefixes.add("omx.nvidia");
 
                 refFrameInvalidationAvcPrefixes.add("c2.nvidia"); // Unconfirmed
                 refFrameInvalidationHevcPrefixes.add("c2.nvidia"); // Unconfirmed
@@ -555,14 +521,8 @@ public class MediaCodecHelper {
     public static boolean decoderSupportsRefFrameInvalidationAvc(String decoderName, int videoHeight) {
         // A low-end-Snapdragon exclusion at 1080p stood here. It went with the GPU identification
         // in initialize(), which is the only thing that could ever have set the flag, and which
-        // could not identify a GPU either supported device actually has.
-
-        // This device seems to crash constantly at 720p, so try disabling
-        // RFI to see if we can get that under control.
-        if (Build.DEVICE.equals("b3") || Build.DEVICE.equals("b5")) {
-            return false;
-        }
-
+        // could not identify a GPU either supported device actually has. Upstream also excludes
+        // the Xperia Z5 family ("b3", "b5"), which crashed at 720p; those are phones.
         return isDecoderInList(refFrameInvalidationAvcPrefixes, decoderName);
     }
 
@@ -715,36 +675,8 @@ public class MediaCodecHelper {
         return str;
     }
     
-    private static MediaCodecInfo findPreferredDecoder() {
-        // This is a different algorithm than the other findXXXDecoder functions,
-        // because we want to evaluate the decoders in our list's order
-        // rather than MediaCodecList's order
-
-        if (!initialized) {
-            throw new IllegalStateException("MediaCodecHelper must be initialized before use");
-        }
-        
-        for (String preferredDecoder : preferredDecoders) {
-            for (MediaCodecInfo codecInfo : getMediaCodecList()) {
-                // Skip encoders
-                if (codecInfo.isEncoder()) {
-                    continue;
-                }
-                
-                // Check for preferred decoders
-                if (preferredDecoder.equalsIgnoreCase(codecInfo.getName())) {
-                    LimeLog.info("Preferred decoder choice is "+codecInfo.getName());
-                    return codecInfo;
-                }
-            }
-        }
-        
-        return null;
-    }
-
     private static boolean isCodecBlacklisted(MediaCodecInfo codecInfo) {
-        // Use the new isSoftwareOnly() function on Android Q
-        if (!SHOULD_BYPASS_SOFTWARE_BLOCK && codecInfo.isSoftwareOnly()) {
+        if (codecInfo.isSoftwareOnly()) {
             LimeLog.info("Skipping software-only decoder: "+codecInfo.getName());
             return true;
         }
@@ -793,21 +725,15 @@ public class MediaCodecHelper {
     }
     
     /**
-     * Picks the best decoder for a codec, in decreasing order of confidence: a decoder named in
-     * the preferred list, then one whose advertised capabilities check out, then simply the first
-     * one available if the capability queries themselves throw — which they do on some devices.
+     * Picks the best decoder for a codec: one whose advertised capabilities check out, or simply
+     * the first one available if the capability queries themselves throw — which they do on some
+     * devices.
      *
      * @param requiredProfile a {@link CodecProfileLevel} profile constant, or -1 for any
      * @return the chosen decoder, or null if there is none
      */
     public static MediaCodecInfo findProbableSafeDecoder(String mimeType, int requiredProfile) {
-        // First look for a preferred decoder by name
-        MediaCodecInfo info = findPreferredDecoder();
-        if (info != null) {
-            return info;
-        }
-        
-        // Now look for decoders we know are safe
+        // First look for decoders we know are safe
         try {
             // If this function completes, it will determine if the decoder is safe
             return findKnownSafeDecoder(mimeType, requiredProfile);

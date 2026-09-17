@@ -79,9 +79,8 @@ import android.view.SurfaceHolder;
  */
 public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements Choreographer.FrameCallback {
 
-    // Debug switches for measuring decoder latency via onFrameRendered() instead of estimating it
+    // Debug switch for measuring decoder latency via onFrameRendered() instead of estimating it
     private static final boolean USE_FRAME_RENDER_TIME = false;
-    private static final boolean FRAME_RENDER_TIME_ONLY = USE_FRAME_RENDER_TIME && false;
 
     // Decoder chosen for each codec at construction time, or null if there's no usable one
     private MediaCodecInfo avcDecoder;
@@ -629,13 +628,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     /** @return the colorspace to ask the host to encode in, as a {@code MoonBridge.COLORSPACE_*} */
     public int getPreferredColorSpace() {
-        // Default to Rec 709 which is probably better supported on modern devices.
-        //
-        // We are sticking to Rec 601 on older devices unless the device has an HEVC decoder
-        // to avoid possible regressions (and they are < 5% of installed devices). If we have
-        // an HEVC decoder, we will use Rec 709 (even for H.264) since we can't choose a
-        // colorspace by codec (and it's probably safe to say a SoC with HEVC decoding is
-        // plenty modern enough to handle H.264 VUI colorspace info).
+        // Rec 709, unconditionally. Upstream keeps Rec 601 for devices without an HEVC decoder
+        // as a regression guard for old SoCs; nothing this app runs on is old enough to need it,
+        // and createBaseMediaFormat() relies on this answer never changing.
         return MoonBridge.COLORSPACE_REC_709;
     }
 
@@ -687,17 +682,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if ((getActiveVideoFormat() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
             // Set color format keys when not in HDR mode, since we know they won't change
             videoFormat.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-            switch (getPreferredColorSpace()) {
-                case MoonBridge.COLORSPACE_REC_601:
-                    videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT601_NTSC);
-                    break;
-                case MoonBridge.COLORSPACE_REC_709:
-                    videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
-                    break;
-                case MoonBridge.COLORSPACE_REC_2020:
-                    videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
-                    break;
-            }
+            // The host encodes in what getPreferredColorSpace() asked for, which is always 709
+            videoFormat.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
         }
 
         return videoFormat;
@@ -1764,10 +1750,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         rendererThread.start();
     }
 
-    // Whether the performance overlay is on screen, refreshed on the stats tick below. Read from
-    // the frame paths, written from the decode thread, hence volatile.
-    private volatile boolean perfMetricsEnabled;
-
     // The overlay's time-series plots. Every other figure on the overlay is a number with no time
     // axis, so a step change, a spike and a slow drift read identically; these carry the axis.
     //
@@ -1845,7 +1827,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // operations are a bounded walk over a fixed array, which costs less than the map lookup the
     // obvious implementation would need.
     //
-    // Gated on BuildConfig.DEBUG alone, deliberately, and not additionally on perfMetricsEnabled.
+    // Gated on BuildConfig.DEBUG alone, deliberately, and not additionally on overlay visibility.
     // These feed the end-of-stream percentiles, and CLAUDE.md says to benchmark from that summary
     // rather than from the overlay precisely so the overlay's own cost is not attributed to the
     // change being measured. Requiring the overlay to be up in order to collect them made that
@@ -2492,13 +2474,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     /**
      * {@inheritDoc}
      *
-     * <p>The hot path: called from moonlight-common-c's decode thread for every decode unit, and
-     * responsible for stats, parameter-set handling, the per-device bitstream fixups, and getting
-     * the data into the codec.
-     *
-     * <p>Parameter sets get special treatment. They are cached so they can be replayed after a
-     * codec restart, and an H.264 SPS is rewritten first so the decoder buffers as few frames as
-     * possible; see {@link #patchH264Sps}.
+     * <p>Only parameter sets arrive here, so this runs on IDR frames; picture data takes the
+     * copy-free path through {@link #startPicData} and {@link #submitPicData}. Parameter sets are
+     * cached so they can be replayed after a codec restart, and an H.264 SPS is rewritten first so
+     * the decoder buffers as few frames as possible; see {@link #patchH264Sps}.
      *
      * @return {@code MoonBridge.DR_OK}, or {@code DR_NEED_IDR} to ask the host for a fresh IDR
      *         frame when the decoder has lost its state
@@ -2514,9 +2493,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         updateFrameTracking(frameNumber, frameType);
 
-        boolean csdSubmittedForThisFrame = false;
-
-        // IDR frames require special handling for CSD buffer submission
+        // moonlight-common-c marks any decode unit whose chain begins with a parameter set as an
+        // IDR frame, so for everything this method is handed the check holds
         if (frameType == MoonBridge.FRAME_TYPE_IDR) {
             // H264 SPS
             if (decodeUnitType == MoonBridge.BUFFER_TYPE_SPS && (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
@@ -2554,29 +2532,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 ppsBuffers.add(naluBuffer);
                 return MoonBridge.DR_OK;
             }
-            else {
-                int csdResult = submitCsdBeforePicData();
-                if (csdResult == CSD_FAILED) {
-                    return MoonBridge.DR_NEED_IDR;
-                }
-                csdSubmittedForThisFrame = (csdResult == CSD_SUBMITTED);
-            }
         }
 
-        updateFrameCounters(frameHostProcessingLatency, receiveTimeUs, enqueueTimeUs);
-
-        if (!prepareInputBufferForData(decodeUnitLength, frameType, enqueueTimeUs, csdSubmittedForThisFrame)) {
-            return MoonBridge.DR_NEED_IDR;
-        }
-
-        // Copy data from our buffer list into the input buffer
-        nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
-
-        if (!queueNextInputBuffer(pendingTimestampUs, pendingCodecFlags)) {
-            return MoonBridge.DR_NEED_IDR;
-        }
-
-        return MoonBridge.DR_OK;
+        // Picture data used to fall through to here and be copied in, before the copy-free path
+        // took it over; callbacks.c now only calls this for parameter sets. Reaching this line
+        // means the two sides disagree about what was sent, so ask for a fresh IDR rather than
+        // queue a buffer whose contents are unknown.
+        return MoonBridge.DR_NEED_IDR;
     }
 
     /**
@@ -2639,13 +2601,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // microseconds apart.
         final long nowUptimeMs = SystemClock.uptimeMillis();
         if (nowUptimeMs >= activeWindow.measurementStartTimestamp + 1000) {
-            // Cache the overlay's visibility for the per-frame paths. They need it 60 times a
-            // second and this is the only place already asking, so they read a field rather than
-            // making an interface call. Visibility rather than the preference: the game menu's
+            // Asked once per window, here, and nowhere on the per-frame paths: those are gated on
+            // BuildConfig.DEBUG alone. Visibility rather than the preference: the game menu's
             // toggle flips it mid-stream without touching prefConfig.
-            perfMetricsEnabled = perfListener.isPerfOverlayVisible();
-
-            if (perfMetricsEnabled) {
+            if (perfListener.isPerfOverlayVisible()) {
                 // Snapshot here, format on the main thread. This runs on the decode thread, and
                 // building the text meant a dozen resource lookups, three JNI stats calls, a
                 // TrafficStats sample and a StringBuilder on the frame path once a second.
@@ -2712,22 +2671,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         activeWindow.totalFramesReceived++;
         activeWindow.totalFrames++;
 
-        if (!FRAME_RENDER_TIME_ONLY) {
-            // Count time from first packet received to enqueue time as receive time. The time from
-            // there to the decoder is in none of the release figures, because it would take another
-            // clock read per frame. Debug builds have enqueueToDecoderHist for it.
-            long recvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
-            activeWindow.totalTimeMs += recvToEnqueueUs / 1000;
+        // Count time from first packet received to enqueue time as receive time. The time from
+        // there to the decoder is in none of the release figures, because it would take another
+        // clock read per frame. Debug builds have enqueueToDecoderHist for it.
+        long recvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
+        activeWindow.totalTimeMs += recvToEnqueueUs / 1000;
 
-            // Kept in release, unlike the rest of the instrumentation here, because it is a
-            // compare against a value the line above already computed - no clock read, no
-            // allocation, one predictable not-taken branch per decode unit. The mean beside it
-            // cannot show a hitch: a single 200 ms frame moves a sixty-frame average by 3 ms and
-            // then vanishes when the window rolls. Without this the release overlay cannot answer
-            // the one question it gets opened for.
-            if (recvToEnqueueUs > activeWindow.worstRecvToEnqueueUs) {
-                activeWindow.worstRecvToEnqueueUs = recvToEnqueueUs;
-            }
+        // Kept in release, unlike the rest of the instrumentation here, because it is a
+        // compare against a value the line above already computed - no clock read, no
+        // allocation, one predictable not-taken branch per decode unit. The mean beside it
+        // cannot show a hitch: a single 200 ms frame moves a sixty-frame average by 3 ms and
+        // then vanishes when the window rolls. Without this the release overlay cannot answer
+        // the one question it gets opened for.
+        if (recvToEnqueueUs > activeWindow.worstRecvToEnqueueUs) {
+            activeWindow.worstRecvToEnqueueUs = recvToEnqueueUs;
         }
 
         if (BuildConfig.DEBUG) {
