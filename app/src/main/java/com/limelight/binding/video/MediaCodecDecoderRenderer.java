@@ -2094,15 +2094,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // set says nothing about the decoder's health. A codec backpressured for several
         // seconds - after heavy packet loss, say - that the user then quits would otherwise
         // clear the hang threshold on the way out and record a crash that never happened.
-        // Bail before the timing checks so teardown does not log a long-dequeue warning either.
+        // Bail before the timing checks so teardown does not count as a long dequeue either.
         if (stopping) {
             return false;
         }
 
         int deltaMs = (int)(SystemClock.uptimeMillis() - startTime);
 
+        // Counted, not logged: during a backlog this fires for every decode unit, and a log line
+        // is a string build on the receive thread while it is already behind. The count reaches
+        // the end-of-stream summary; the hang threshold below covers the pathological case.
         if (deltaMs >= 20) {
-            LimeLog.warning("Dequeue input buffer ran long: " + deltaMs + " ms");
+            activeWindowVideoStats.longInputDequeues++;
+            activeWindowVideoStats.worstInputDequeueMs =
+                    Math.max(activeWindowVideoStats.worstInputDequeueMs, deltaMs);
         }
 
         if (nextInputBuffer == null) {
@@ -3503,6 +3508,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Input buffer not ready ahead of the frame: "+renderer.numPrefetchMisses+DELIMITER;
         str += "Decoder stalls: "+renderer.globalVideoStats.decoderStalls+DELIMITER;
         str += "Frame losses: "+renderer.globalVideoStats.framesLost+" in "+renderer.globalVideoStats.frameLossEvents+" loss events"+DELIMITER;
+        str += "Input dequeues over 20 ms: "+renderer.globalVideoStats.longInputDequeues+
+                ", worst "+renderer.globalVideoStats.worstInputDequeueMs+" ms"+DELIMITER;
         long[] videoRtp = MoonBridge.getRTPVideoStats();
         long[] audioRtp = MoonBridge.getRTPAudioStats();
         if (videoRtp != null) {

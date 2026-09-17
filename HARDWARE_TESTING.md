@@ -539,8 +539,8 @@ the shutdown path returns before the timing checks.
       after ~5 s rather than sitting on a frozen picture indefinitely. **This is a behaviour
       change** — streams that previously froze forever now terminate with an error. This covers a
       decoder that stops *taking* frames. One that takes them and returns none is section 45's.
-- [ ] Ordinary stream exit is unaffected, and no `Dequeue input buffer ran long` lines appear
-      during normal teardown.
+- [ ] Ordinary stream exit is unaffected, and leaving does not add to `Input dequeues over 20 ms:`
+      in the summary.
 
 ### GIP rumble levels
 
@@ -3577,8 +3577,8 @@ anything on a healthy stream except compare a few numbers per frame.
       *(Shield, 2027-01-01: `0` in two streams of one to two minutes. The hour is still to do.)*
 - [ ] **HDR toggles recover at once.** Section 15.3's twenty toggles. Before, the decode thread could
       sit out its 5-second limit while the renderer waited for it. No freeze should last longer than
-      about half a second, and `Dequeue input buffer ran long` should not appear with thousands of
-      milliseconds.
+      about half a second, and the worst wait in the summary's `Input dequeues over 20 ms:` should not
+      reach thousands of milliseconds.
 - [ ] **Leaving still looks like leaving.** Press Home, press Back, and turn the TV off mid-stream,
       ten times in all. `The video decoder on this device stopped working` must not appear: losing
       the surface is the normal case here, not a fault.
@@ -3635,8 +3635,9 @@ asks once and moves on, and the next frame waits for the buffer when it arrives.
       ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
       had a buffer and this change does nothing on that box. A large number next to fewer
       `Frame losses` than before is the improvement. *(Shield, 2027-01-01: 7 of 4,810 frames in SDR
-      and 1 of 4,282 in HDR, no losses. In the SDR stream `Dequeue input buffer ran long` came four
-      times, 20 to 151 ms, all in its first moments. Both streams were far shorter than ten minutes.)*
+      and 1 of 4,282 in HDR, no losses. In the SDR stream four dequeues took 20 to 151 ms, all in its
+      first moments; `Input dequeues over 20 ms:` has counted those since. Both streams were far
+      shorter than ten minutes.)*
 - [ ] **The wait does not just move.** Where the count is high, the next frame waits for the buffer
       itself. `Enqueue to decoder` in a debug build's summary has that wait, and so has `End to end`.
 
