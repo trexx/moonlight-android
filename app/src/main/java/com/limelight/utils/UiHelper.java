@@ -117,14 +117,10 @@ public class UiHelper {
                         tappableInsets.right,
                         0);
 
-                // Show a translucent navigation bar if we can't tap there
-                if (tappableInsets.bottom != 0) {
-                    activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
-                }
-                else {
-                    activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
-                }
-
+                // A phone also made the navigation bar translucent here when it had a bottom
+                // inset, through FLAG_TRANSLUCENT_NAVIGATION (deprecated since API 30). Android
+                // TV has no navigation bar, so on both supported boxes that inset is zero and the
+                // flag was only ever cleared, never set.
                 return windowInsets;
             }
         });

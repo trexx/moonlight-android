@@ -17,10 +17,8 @@ import android.preference.Preference;
 import android.preference.PreferenceFragment;
 import android.preference.PreferenceGroup;
 import android.preference.PreferenceScreen;
-import android.util.DisplayMetrics;
 import android.util.Range;
 import android.view.Display;
-import android.view.DisplayCutout;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -275,17 +273,10 @@ public class StreamSettings extends Activity {
             pref.setEntryValues(newValues);
         }
 
-        private void addNativeResolutionEntry(int nativeWidth, int nativeHeight, boolean insetsRemoved, boolean portrait) {
+        private void addNativeResolutionEntry(int nativeWidth, int nativeHeight, boolean portrait) {
             ListPreference pref = (ListPreference) findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING);
 
-            String newName;
-
-            if (insetsRemoved) {
-                newName = getResources().getString(R.string.resolution_prefix_native_fullscreen);
-            }
-            else {
-                newName = getResources().getString(R.string.resolution_prefix_native);
-            }
+            String newName = getResources().getString(R.string.resolution_prefix_native);
 
             if (PreferenceConfiguration.isSquarishScreen(nativeWidth, nativeHeight)) {
                 if (portrait) {
@@ -314,11 +305,11 @@ public class StreamSettings extends Activity {
             appendPreferenceEntry(pref, newName, newValue);
         }
 
-        private void addNativeResolutionEntries(int nativeWidth, int nativeHeight, boolean insetsRemoved) {
+        private void addNativeResolutionEntries(int nativeWidth, int nativeHeight) {
             if (PreferenceConfiguration.isSquarishScreen(nativeWidth, nativeHeight)) {
-                addNativeResolutionEntry(nativeHeight, nativeWidth, insetsRemoved, true);
+                addNativeResolutionEntry(nativeHeight, nativeWidth, true);
             }
-            addNativeResolutionEntry(nativeWidth, nativeHeight, insetsRemoved, false);
+            addNativeResolutionEntry(nativeWidth, nativeHeight, false);
         }
 
         private void addNativeFrameRateEntry(float framerate) {
@@ -496,27 +487,6 @@ public class StreamSettings extends Activity {
             // Hide non-supported resolution/FPS combinations
             int maxSupportedResW = 0;
 
-            // Add a native resolution with any insets included for users that don't want content
-            // behind the notch of their display
-            boolean hasInsets = false;
-            DisplayCutout cutout = display.getCutout();
-
-            if (cutout != null) {
-                int widthInsets = cutout.getSafeInsetLeft() + cutout.getSafeInsetRight();
-                int heightInsets = cutout.getSafeInsetBottom() + cutout.getSafeInsetTop();
-
-                if (widthInsets != 0 || heightInsets != 0) {
-                    DisplayMetrics metrics = new DisplayMetrics();
-                    display.getRealMetrics(metrics);
-
-                    int width = Math.max(metrics.widthPixels - widthInsets, metrics.heightPixels - heightInsets);
-                    int height = Math.min(metrics.widthPixels - widthInsets, metrics.heightPixels - heightInsets);
-
-                    addNativeResolutionEntries(width, height, false);
-                    hasInsets = true;
-                }
-            }
-
             // Always allow resolutions that are smaller or equal to the active
             // display resolution because decoders can report total non-sense to us.
             // For example, a p201 device reports:
@@ -532,11 +502,11 @@ public class StreamSettings extends Activity {
                 int width = Math.max(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
                 int height = Math.min(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
 
-                // Some TVs report strange values here, so let's avoid native resolutions on a TV
-                // unless they report greater than 4K resolutions.
-                if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEVISION) ||
-                        (width > 3840 || height > 2160)) {
-                    addNativeResolutionEntries(width, height, hasInsets);
+                // Some TVs report strange values here, so native resolutions are offered only
+                // above 4K. Both supported boxes are TVs, so this is the only case: the phone branch
+                // (offer every mode) went with the deprecated FEATURE_TELEVISION check.
+                if (width > 3840 || height > 2160) {
+                    addNativeResolutionEntries(width, height);
                 }
 
                 if ((width >= 3840 || height >= 2160) && maxSupportedResW < 3840) {

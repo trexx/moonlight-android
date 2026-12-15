@@ -53,7 +53,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
-import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.hardware.input.InputManager;
 import android.media.AudioManager;
@@ -327,8 +326,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // We don't want a title bar
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        // Full-screen
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        // No FLAG_FULLSCREEN (deprecated since API 30): hideSystemUi below hides the system bars
+        // through WindowInsetsController, and on the supported TV boxes there are none to hide.
 
         // If we're going to use immersive mode, we want to have the entire screen.
         // This replaces SYSTEM_UI_FLAG_LAYOUT_STABLE|LAYOUT_HIDE_NAVIGATION|LAYOUT_FULLSCREEN.
@@ -904,18 +903,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Set the desired refresh rate that will get passed into setFrameRate() later
         desiredRefreshRate = displayRefreshRate;
 
-        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEVISION) ||
-                getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
-            // TVs may take a few moments to switch refresh rates, and we can probably assume
-            // it will be eventually activated.
-            // TODO: Improve this
-            return displayRefreshRate;
-        }
-        else {
-            // Use the lower of the current refresh rate and the selected refresh rate.
-            // The preferred refresh rate may not actually be applied (ex: Battery Saver mode).
-            return Math.min(getActivityDisplay().getRefreshRate(), displayRefreshRate);
-        }
+        // TVs may take a few moments to switch refresh rates, so trust the mode that was asked
+        // for rather than the one the display reports right now. Both supported boxes are TVs;
+        // the phone branch, which took the lower of the two because Battery Saver can refuse a
+        // mode, went with the deprecated FEATURE_TELEVISION check that chose between them.
+        return displayRefreshRate;
     }
 
     private final Runnable hideSystemUi = new Runnable() {
