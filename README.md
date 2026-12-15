@@ -170,6 +170,10 @@ exactly which upstream commit is built against. Currently carried against `moonl
 Patches are dropped once upstream covers them: the atomics patch (0004) went when upstream adopted
 C11 atomics, and the intra-refresh patch (0005) when upstream merged the same change as `0d92c94`.
 
+**Submodule updates.** Renovate proposes new `moonlight-common-c` commits and new libusb and
+Mbed TLS (3.6 LTS) release tags as pull requests, and never merges them on its own: CI shows the
+patches still apply and the code builds, not that streaming still behaves.
+
 ## Testing
 
 `./gradlew testDebugUnitTest` runs the JVM tests on any machine, without a device or the NDK.

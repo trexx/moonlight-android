@@ -285,4 +285,14 @@ Renovate manages `gradle`, `gradle-wrapper` and `github-actions` updates and ope
 not hand-bump routinely — let Renovate propose it so CI validates the change in isolation. Major
 version bumps of the test framework or build plugins in particular belong in their own PR.
 
+It also proposes the three native submodules (`git-submodules`), but never automerges them, which
+`.github/renovate.json` enforces over the shared preset's digest and minor automerge. A green
+build says only that the patches still apply and the code compiles; the per-packet receive path
+and the crypto need the hardware checks in `HARDWARE_TESTING.md`, and a `moonlight-common-c` bump
+needs the same upstream review as any other. libusb and Mbed TLS follow release tags, which
+Renovate reads from the `branch` line in `.gitmodules`: keep that line equal to the checked-out
+tag when moving either by hand. Mbed TLS is held to the 3.6 LTS line.
+
+The JDK, NDK and `compileSdk` have no Renovate datasource and are bumped by hand.
+
 Do bump by hand when a version is blocking work, and say why in the commit.
