@@ -2930,6 +2930,42 @@ Ported from upstream moonlight-android `51fc9c2b`, `28f26d2a` and `f7175201`.
 
 ---
 
+## 36. NDK r30
+
+The NDK moved from r29 (`29.0.14206865`, clang-r563880c) to r30 (`30.0.16248370`, clang-r574158c).
+Both are Clang 21. r30's notes list miscompile and crash fixes, among them an ARM `-O3` hang, plus
+better ARM dot-product codegen and sysroots up to API 37. They list no ABI, ndk-build, minimum-API
+or default-flag changes. Both ABIs build clean with no warnings, the 16 KB `LOAD` alignment is
+unchanged, and the unit tests are not affected. Not yet run on either box.
+
+Release libraries, r29 → r30, in bytes:
+
+| Library | `arm64-v8a` | `armeabi-v7a` |
+|---|---:|---:|
+| `libmoonlight-core.so` | 459,280 → 459,328 | 343,384 → 343,488 |
+| `libxow-driver.so` | 524,424 → 385,536 | 374,652 → 283,852 |
+| `libusb1.0.so` | 102,648 → 102,368 | 67,836 → 67,740 |
+
+The APK went from 5,017,688 to 4,779,436 bytes. Almost all of that is `libxow-driver.so`: r30's
+static libc++abi no longer links in `__cxa_demangle`, the C++ name demangler, so its `.text` fell
+from 243 KB to 145 KB on arm64. Nothing in the driver calls it, and only the Xbox wireless dongle
+loads that library.
+
+The ARMv8 crypto build from §20 is unchanged. `aesce.o` for `armeabi-v7a` holds 16 `aese.8` and
+13 `aesmc.8` instructions under both r29 and r30, counted with `llvm-objdump -d` on the object
+file. §20's figure of 54 was counted some other way, which is not recorded.
+
+- [ ] **A stream starts and runs on both boxes.** All three native libraries are rebuilt by a newer
+      compiler, so this is the basic check. Run §34's checklist at the same time if it is still
+      open, since both changes land together.
+- [ ] **Decode and network latency are no worse.** `libmoonlight-core.so` (depacketizer, FEC,
+      AES-GCM) runs on the receive threads for every packet. Compare the end-of-stream summary
+      against an r29 build on the same host and network, as CLAUDE.md describes, not the
+      overlay.
+- [ ] **The Xbox wireless dongle still pairs a controller and passes input** on whichever box it
+      is used with. `libxow-driver.so` changed the most, and its C++ exception handling is what
+      lost the demangler.
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -2966,3 +3002,4 @@ Ported from upstream moonlight-android `51fc9c2b`, `28f26d2a` and `f7175201`.
 | §25 | The Homatics on a 1080p60 display, streaming H.264 — the Shield keeps RFI and never runs the patch |
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
+| §36 dongle | An Xbox Wireless Adapter and a pad, on either box |

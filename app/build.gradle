@@ -47,8 +47,10 @@ def javaVendor = JvmVendorSpec."${daemonJvm.getProperty('toolchainVendor')}"
 
 android {
     // Pinned so every build produces identical native binaries; the NDK is not source
-    // compatible across major versions.
-    ndkVersion = "29.0.14206865"
+    // compatible across major versions. Renovate does not read this line, so it is bumped by
+    // hand. Keep it on a version the GitHub runner image ships, or every CI build downloads
+    // the NDK first.
+    ndkVersion = "30.0.16248370"
 
     compileSdk = 37
 
