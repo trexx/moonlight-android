@@ -2328,8 +2328,19 @@ warns of *"huge latency penalties … Old Amlogic decoders are known to have thi
 why `isAmlogicRfiSafe` defaults false. The one decoder that can reach this code is the one with the
 worst reputation for it.
 
-**Note the asymmetry before spending a session on this.** Taking `68adf9ec` deletes a defensive
-hint and gains nothing — there is no performance, size or clarity win on the table. Even a clean
+**The level also caps bitrate, which the table above leaves out.** `level_idc` sets `MaxBR` and
+`MaxCPB` as well as `MaxDpbMbs`. For High profile, level 4.2 allows 62.5 Mbit/s; 5.0 allows
+168.75 Mbit/s. The bitrate slider goes to 150 Mbit/s, so a Homatics streaming H.264 at 1080p60
+above about 62 Mbit/s receives an SPS that the stream itself violates. A decoder that sizes its
+*input* buffers from the level, rather than its DPB, could truncate or stall on a large IDR
+frame. That would show up as corruption or a hitch on keyframes, not as added latency. This is
+the likeliest reason for upstream to drop the patch on modern Android, and the one case where
+taking `68adf9ec` would fix something rather than only remove a hint. It has not been observed.
+The checklist item below tests it.
+
+**Note the asymmetry before spending a session on this.** Except for the bitrate case above,
+taking `68adf9ec` deletes a defensive hint and gains nothing — there is no performance, size or
+clarity win on the table. Even a clean
 measurement only upgrades the finding from "unknown" to "safe to take", never to "worth taking".
 Run this out of curiosity about the decoder, or to close the question; not to unblock anything.
 
@@ -2362,6 +2373,12 @@ Run this out of curiosity about the decoder, or to close the question; not to un
       are coarse enough that identical configurations have differed by several milliseconds run to
       run. If `perf/latency-histogram` is available, its microsecond percentile histograms are the
       better instrument here and turn a four-run guess into one run.
+- [ ] **High bitrate, patched build only.** H.264, 1080p60, bitrate at 100 Mbit/s or above, on a
+      scene that forces large keyframes (fast camera movement, or open the in-stream menu and
+      request a keyframe repeatedly). Watch for blocking or smearing that clears on the next
+      keyframe, or a hitch on each keyframe, and check logcat for codec errors. If any of these
+      appear and go away at 50 Mbit/s, the level patch is breaking the decoder's input sizing,
+      and that is a reason to take `68adf9ec` on its own.
 - [ ] **Negative control: the Shield is unchanged.** RFI is active there, so neither build should
       differ at all. A difference on the Shield means the experiment changed something other than
       what it intended.
