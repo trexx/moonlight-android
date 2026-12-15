@@ -50,6 +50,16 @@ include $(BUILD_STATIC_LIBRARY)
 include $(CLEAR_VARS)
 LOCAL_MODULE    := moonlight-core
 
+# moonlight-common-c sources are listed by hand rather than globbed, because three of them are
+# deliberately left out:
+#   Pairing.c          - host pairing in C (upstream 81cdfa0). Its crypto is implemented only for
+#                        OpenSSL; under USE_MBEDTLS every pairing primitive in PlatformCrypto.c is a
+#                        stub returning failure, so it could not work here. Pairing stays in Java.
+#                        Nothing else in the library references it.
+#   SimpleStun.c       - STUN, which this fork removed along with remote-network discovery.
+#   RecorderCallbacks.c - a debugging aid for recording streams, unused by any client.
+# VideoFormats.c is required: since upstream b4ee1ce the SDP and RTSP code negotiate the codec
+# through it, and leaving it out is a link error rather than a missing feature.
 LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/src/ByteBuffer.c \
                    moonlight-common-c/src/Connection.c \
@@ -68,6 +78,7 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/src/RtspParser.c \
                    moonlight-common-c/src/SdpGenerator.c \
                    moonlight-common-c/src/VideoDepacketizer.c \
+                   moonlight-common-c/src/VideoFormats.c \
                    moonlight-common-c/src/VideoStream.c \
                    moonlight-common-c/nanors/rs.c \
                    moonlight-common-c/nanors/deps/obl/oblas_common.c \

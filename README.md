@@ -163,12 +163,12 @@ under [`patches/`](patches) and applied to the submodule's working tree before `
 [`scripts/apply-native-patches.py`](scripts/apply-native-patches.py), which runs from
 `preBuild` (hence Python). The submodule pointer never moves, so the parent repo still shows
 exactly which upstream commit is built against. Currently carried against `moonlight-common-c`
-(pinned at `62e0663`):
+(pinned at `bf0fe07`):
 
 * Decrypt-failure counters ([`0002`](patches/moonlight-common-c/0002-count-decrypt-failures.patch))
-* Atomics for `ConnectionInterrupted` and the blocking queue's size
-  ([`0004`](patches/moonlight-common-c/0004-atomic-connection-interrupted.patch))
-* The intra-refresh capability ([`0005`](patches/moonlight-common-c/0005-intra-refresh-capability.patch))
+
+Patches are dropped once upstream covers them: the atomics patch (0004) went when upstream adopted
+C11 atomics, and the intra-refresh patch (0005) when upstream merged the same change as `0d92c94`.
 
 ## Testing
 
@@ -203,7 +203,7 @@ Backported from upstream Moonlight:
 * [moonlight-android#1516](https://github.com/moonlight-stream/moonlight-android/pull/1516) — Update UI helper to not fail on Meta Quest devices
 * [moonlight-android#1565](https://github.com/moonlight-stream/moonlight-android/pull/1565) — Disable HEVC RFI on unconfirmed Amlogic decoders
 * [moonlight-android#1582](https://github.com/moonlight-stream/moonlight-android/pull/1582) — Fix missing shift modifier for plus key
-* [moonlight-common-c#97](https://github.com/moonlight-stream/moonlight-common-c/pull/97) — Intra refresh support
+* [moonlight-common-c#97](https://github.com/moonlight-stream/moonlight-common-c/pull/97) — Intra refresh support (since merged upstream)
 * [moonlight-common-c#147](https://github.com/moonlight-stream/moonlight-common-c/pull/147) — Request an IDR frame when the FEC queue reports a loss without RFI
 
 From ClassicOldSong's Artemis fork:

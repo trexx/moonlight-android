@@ -1813,7 +1813,7 @@ non-debuggable release build, which is what makes this the only performance meth
 
 ---
 
-## 16. Loss recovery (upstream `62e0663` and carried patches 0004–0005)
+## 16. Loss recovery (upstream `62e0663`, atomics and intra refresh)
 
 All of these need deliberate packet loss to mean anything. Stream over Wi-Fi at a distance, or
 shape the link — the point is to force the FEC queue to give up on whole frames, not merely
@@ -1879,10 +1879,12 @@ P-frames referencing a keyframe it never fully had.
       that hit a keyframe. Persistent corruption that clears only on the next periodic
       keyframe is the symptom this fixes.
 
-### Atomics (patch 0004)
+### Atomics (patch 0004, now upstream)
 
-No behaviour change is expected; this is a regression check on the teardown path, which the
-patch touches on every connection.
+Patch 0004 was dropped at the `bf0fe07` bump (§34): upstream's own C11 atomics cover the same two
+variables (`b0deb0a`, `7fd0f25`) and several more. The checks are unchanged, but they now test
+upstream's memory orderings rather than ours. No behaviour change is expected; this is a
+regression check on the teardown path, which runs on every connection.
 
 - [ ] **Connect and disconnect ten times in a row** without a hang or crash.
 - [ ] **Background the app mid-stream** (Home, or a PiP transition) and return. `onStop()` is
@@ -1891,9 +1893,11 @@ patch touches on every connection.
       `interruptConnection()` races a `startConnection()` that holds the monitor.
 - [ ] Verify on **armeabi-v7a**, not only arm64. 32-bit codegen is where this would show.
 
-### Intra refresh (patch 0005)
+### Intra refresh (patch 0005, now upstream)
 
-Needs **Sunshine on an NVIDIA GPU**; AMD and Intel hosts parse the attribute and ignore it.
+Patch 0005 was dropped at the `bf0fe07` bump (§34): upstream merged the same change as `0d92c94`,
+same `0x80` capability bit and the same SDP attribute, so `MoonBridge.CAPABILITY_INTRA_REFRESH`
+did not change. Needs **Sunshine on an NVIDIA GPU**; AMD and Intel hosts parse the attribute and ignore it.
 
 - [ ] **Default off is unchanged.** With the setting off, the stream behaves exactly as
       before. This is the one that matters — the feature is opt-in precisely so the default
@@ -2820,6 +2824,72 @@ themselves, and a wrong thread hop fails silently, so these need looking at rath
 - [ ] **No ANR or jank when opening the browse screen** with several paired hosts. That is the
       case the move was for; it was never measured before the change, so this is a check for
       regressions, not a claimed improvement.
+
+---
+
+## 34. moonlight-common-c `bf0fe07`
+
+84 upstream commits past `41cedb8`, with enet `dc2b340` and nanors `5438d0e`. Builds for both ABIs
+with no compiler warnings and passes the unit tests; not yet run on either box. Patches 0004 and
+0005 were dropped because upstream now covers both (§16), and 0002 was re-cut for upstream's new
+stats structures. Upstream also gained host pairing and key generation in C (`81cdfa0`,
+`561f57a`), which this fork leaves out of the build: under Mbed TLS every pairing primitive is a
+stub, so pairing stays in Java.
+
+The JNI layer changed in three places, and the first check covers the riskiest of them.
+
+- [ ] **moonlight-common-c still logs.** Upstream moved its logger out of the connection callbacks
+      (`ec96ea0`), and an unset logger prints to stdout, which an Android app never sees. It is
+      now installed from `MoonBridge.init()`. Clear `persist.log.tag` first (see CLAUDE.md), start
+      a stream, and look for lines tagged `moonlight-common-c`, such as the RTSP handshake.
+      Silence here, with the stream working, means the logger is not installed, and every other
+      check in this file that greps for a common-c line becomes unreadable.
+- [ ] **A stream starts on both boxes, against every host in use.** `cd0f2f6` refuses hosts older
+      than GFE 3.22 / Sunshine 0.6 at connection start. Any host still in use should be far newer.
+- [ ] **The decrypt-failure counters still read.** Overlay or end-of-stream summary: they should
+      be present and zero. A missing row means the re-cut 0002 did not apply.
+- [ ] **Loss recovery is no worse than §16.** `e64327c` changed how a keyframe that is already
+      arriving satisfies a refresh request (`dropStatePending` now follows `decodingFrame`). Rerun
+      §16's loss checks on both boxes, particularly "a loss during a keyframe is followed by
+      `Waiting for IDR frame`".
+- [ ] **No corruption after FEC recovers a packet** when the host sends smaller packets than were
+      requested. Before `632b66f`, recovered packets were queued at the requested size and
+      padded with zeros mid-frame. Symptom: brief blocking that clears on the next frame, under
+      loss, on a host that caps its packet size.
+- [ ] **Quitting ends the session cleanly** with the host's termination reason in logcat. This is
+      §32's last item, now also covering ENet disconnects with short headers (`e80a786`).
+- [ ] **A second stream in the same process starts cleanly.** `0b4a44d` resets the frame-drop
+      count and the RTSP encryption sequence number between sessions; before it, a second session
+      could start with the first one's values.
+- [ ] Verify on **armeabi-v7a**. `e397ca7` fixes an out-of-bounds read reachable only on 32-bit,
+      from a forged length in the new large control messages (`4853e70`, also in this range).
+
+### Performance changes in this bump
+
+Two upstream changes add work to paths that run often. Both were taken unchanged, because both fix
+real races, and the estimated costs are well below anything this file's instruments can resolve.
+They are recorded here so a regression found later is not blamed on something else.
+
+**`e64327c`: a lock in the video depacketizer.** Taken once per video packet on the receive
+thread: 10–15k times a second at 150 Mbit/s. The only other code that takes it is a keyframe
+request (rare) and loss notification (the same thread), and it is released around
+`submitDecodeUnit()`, so the decoder never runs under it. Uncontended, a bionic mutex lock and
+unlock is on the order of tens of nanoseconds: a few microseconds per frame at most.
+
+- [ ] **Measure `recv→enqueue` before and after.** §28's debug-build percentiles cover exactly
+      this span. Compare p50 and p99 on the same host, resolution and scene as the §28 runs.
+      Expect no visible change. A shift of more than a bucket is worth reporting upstream.
+
+**`eac4c46`: the input and audio queues now wake their consumer on every item.** Previously this
+only happened when the queue went from empty to non-empty. Bionic's `pthread_cond_signal` makes a
+`futex` system call every time, so each extra wake costs about a microsecond. In steady state
+nothing changes: an input event or audio packet normally arrives at an empty queue whose consumer
+is waiting, which was signalled before too. The extra calls happen during bursts (a fast mouse,
+two pads at once) and on the input packet free list, which is offered once per sent input packet
+and usually has no waiter. Video does not use these queues, because both boxes use direct submit.
+
+- [ ] **Input feel is unchanged**, with a 1000 Hz mouse and two pads at once. There is no
+      instrument for input latency here; this is a feel check, and nothing is expected to change.
 
 ---
 

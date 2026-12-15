@@ -3,58 +3,114 @@ Count audio and video packets that fail to decrypt
 Local to this fork; not an upstream PR. moonlight-common-c records no counter
 for a decryption failure - the paths only Limelog() and return - so a stream
 that decrypts nothing looks identical to a host sending nothing. That is exactly
-how the mbedTLS 3.x CBC padding bug (see 0001) stayed invisible: perfect video,
-silent audio, and no signal on any surface the client can show.
+how the mbedTLS 3.x CBC padding bug stayed invisible: perfect video, silent
+audio, and no signal on any surface the client can show.
 
 Counted only on failure, inside the branch that already exists, so a healthy
 stream does no extra work at all - the branch is never taken. No success counter
 is added because packetCountAudio/packetCountVideo already count every packet
 before decryption runs, which makes them the denominator for free.
 
-Fields are appended to the end of both structs so existing indices in the JNI
-long[] stay stable.
+Re-cut for upstream 541e396, which moved the live counters into internal
+RTP_*_QUEUE_STATS structs of atomics and made LiGetRTP*Stats() copy them out into
+the public structs. So the counter lives in both: an atomic_uint in the queue's
+internal struct, bumped with a relaxed fetch-add to match upstream's own counters
+(nothing orders against it; it is read once a second by the stats poll), a plain
+uint32_t in the public struct, and one copy line in each Rtp*GetStats().
+
+The public field goes after upstream's byteCountReceived (31e90a8) rather than in
+the middle, so the patch stays a pure append and survives upstream adding fields
+above it. The JNI layer builds its long[] by name, not by struct offset, so the
+position in the struct does not have to match the array index.
 
 diff --git a/src/AudioStream.c b/src/AudioStream.c
-index 2fcc1f0..2b94128 100644
+index d66d909..bdd66b8 100644
 --- a/src/AudioStream.c
 +++ b/src/AudioStream.c
 @@ -196,6 +196,7 @@ static void decodeInputData(PQUEUED_AUDIO_PACKET packet) {
                                 (unsigned char*)(rtp + 1), dataLength,
                                 decryptedOpusData, &dataLength)) {
              Limelog("Failed to decrypt audio packet (sequence number: %u)\n", rtp->sequenceNumber);
-+            rtpAudioQueue.stats.packetCountDecryptFailed++;
++            atomic_fetch_add_explicit(&rtpAudioQueue.stats.packetCountDecryptFailed, 1, memory_order_relaxed);
              LC_ASSERT_VT(false);
              return;
          }
 diff --git a/src/Limelight.h b/src/Limelight.h
-index e622bea..31339f7 100644
+index 367a86e..579fac8 100644
 --- a/src/Limelight.h
 +++ b/src/Limelight.h
-@@ -883,6 +883,7 @@ typedef struct _RTP_AUDIO_STATS {
-     uint32_t packetCountOOS;           // out-of-sequence packets
+@@ -935,6 +935,7 @@ typedef struct _RTP_AUDIO_STATS {
      uint32_t packetCountInvalid;       // corrupted packets, etc
      uint32_t packetCountFecInvalid;    // invalid FEC packet
+     uint32_t byteCountReceived;        // total bytes received (audio and FEC, with RTP headers); wraps around
 +    uint32_t packetCountDecryptFailed; // arrived but could not be decrypted, so was discarded
  } RTP_AUDIO_STATS, *PRTP_AUDIO_STATS;
  
- const RTP_AUDIO_STATS* LiGetRTPAudioStats(void);
-@@ -899,6 +900,7 @@ typedef struct _RTP_VIDEO_STATS {
-     uint32_t packetCountOOS;           // out-of-sequence packets
+ void LiGetRTPAudioStats(PRTP_AUDIO_STATS stats);
+@@ -951,6 +952,7 @@ typedef struct _RTP_VIDEO_STATS {
      uint32_t packetCountInvalid;       // corrupted packets, etc
      uint32_t packetCountFecInvalid;    // invalid FEC packet
+     uint32_t byteCountReceived;        // total bytes received (video and FEC, with RTP headers); wraps around
 +    uint32_t packetCountDecryptFailed; // arrived but could not be decrypted, so was discarded
  } RTP_VIDEO_STATS, *PRTP_VIDEO_STATS;
  
- const RTP_VIDEO_STATS* LiGetRTPVideoStats(void);
+ void LiGetRTPVideoStats(PRTP_VIDEO_STATS stats);
+diff --git a/src/RtpAudioQueue.c b/src/RtpAudioQueue.c
+index 21a4c14..f1e405b 100644
+--- a/src/RtpAudioQueue.c
++++ b/src/RtpAudioQueue.c
+@@ -724,5 +724,6 @@ void RtpaGetStats(PRTP_AUDIO_QUEUE queue, PRTP_AUDIO_STATS stats) {
+     stats->packetCountOOS = atomic_load_explicit(&queue->stats.packetCountOOS, memory_order_relaxed);
+     stats->packetCountInvalid = atomic_load_explicit(&queue->stats.packetCountInvalid, memory_order_relaxed);
+     stats->packetCountFecInvalid = atomic_load_explicit(&queue->stats.packetCountFecInvalid, memory_order_relaxed);
++    stats->packetCountDecryptFailed = atomic_load_explicit(&queue->stats.packetCountDecryptFailed, memory_order_relaxed);
+     stats->byteCountReceived = atomic_load_explicit(&queue->stats.byteCountReceived, memory_order_relaxed);
+ }
+diff --git a/src/RtpAudioQueue.h b/src/RtpAudioQueue.h
+index cb7d922..fdf4cab 100644
+--- a/src/RtpAudioQueue.h
++++ b/src/RtpAudioQueue.h
+@@ -57,6 +57,7 @@ typedef struct _RTP_AUDIO_QUEUE_STATS {
+     atomic_uint packetCountOOS;
+     atomic_uint packetCountInvalid;
+     atomic_uint packetCountFecInvalid;
++    atomic_uint packetCountDecryptFailed;
+     atomic_uint byteCountReceived;
+ } RTP_AUDIO_QUEUE_STATS, *PRTP_AUDIO_QUEUE_STATS;
+ 
+diff --git a/src/RtpVideoQueue.c b/src/RtpVideoQueue.c
+index 2fc2af9..902f4b3 100644
+--- a/src/RtpVideoQueue.c
++++ b/src/RtpVideoQueue.c
+@@ -822,6 +822,7 @@ void RtpvGetStats(PRTP_VIDEO_QUEUE queue, PRTP_VIDEO_STATS stats) {
+     stats->packetCountOOS = atomic_load_explicit(&queue->stats.packetCountOOS, memory_order_relaxed);
+     stats->packetCountInvalid = atomic_load_explicit(&queue->stats.packetCountInvalid, memory_order_relaxed);
+     stats->packetCountFecInvalid = atomic_load_explicit(&queue->stats.packetCountFecInvalid, memory_order_relaxed);
++    stats->packetCountDecryptFailed = atomic_load_explicit(&queue->stats.packetCountDecryptFailed, memory_order_relaxed);
+     stats->byteCountReceived = atomic_load_explicit(&queue->stats.byteCountReceived, memory_order_relaxed);
+ }
+ 
+diff --git a/src/RtpVideoQueue.h b/src/RtpVideoQueue.h
+index 3ca18a0..305a8b7 100644
+--- a/src/RtpVideoQueue.h
++++ b/src/RtpVideoQueue.h
+@@ -29,6 +29,7 @@ typedef struct _RTP_VIDEO_QUEUE_STATS {
+     atomic_uint packetCountOOS;
+     atomic_uint packetCountInvalid;
+     atomic_uint packetCountFecInvalid;
++    atomic_uint packetCountDecryptFailed;
+     atomic_uint byteCountReceived;
+ } RTP_VIDEO_QUEUE_STATS, *PRTP_VIDEO_QUEUE_STATS;
+ 
 diff --git a/src/VideoStream.c b/src/VideoStream.c
-index 402b056..8979f9d 100644
+index f31116f..f8974c5 100644
 --- a/src/VideoStream.c
 +++ b/src/VideoStream.c
 @@ -217,6 +217,7 @@ static void VideoReceiveThreadProc(void* context) {
                                     ((unsigned char*)(encHeader + 1)), err - sizeof(ENC_VIDEO_HEADER), // The ciphertext is after the header
                                     (unsigned char*)buffer, &err)) {
                  Limelog("Failed to decrypt video packet!\n");
-+                rtpQueue.stats.packetCountDecryptFailed++;
++                atomic_fetch_add_explicit(&rtpQueue.stats.packetCountDecryptFailed, 1, memory_order_relaxed);
                  continue;
              }
          }
