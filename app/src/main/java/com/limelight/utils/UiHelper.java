@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.graphics.Insets;
 import android.os.Build;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 
@@ -127,7 +128,20 @@ public class UiHelper {
 
         // Lay out edge-to-edge so the insets listener above controls the padding.
         // Replaces SYSTEM_UI_FLAG_LAYOUT_STABLE | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION.
-        activity.getWindow().setDecorFitsSystemWindows(false);
+        layOutUnderSystemBars(activity.getWindow());
+    }
+
+    /**
+     * Lets the window's content extend under the system bars, leaving insets to the listeners.
+     *
+     * <p>{@code Window.setDecorFitsSystemWindows()} is API 30 and deprecated from 35, where
+     * edge-to-edge is forced on apps that target 35. This app targets 34 on purpose (CLAUDE.md,
+     * <i>Target hardware</i>), and at 34 this call is still what decides the layout. Raising
+     * targetSdk removes the need for it, and this helper goes with it.
+     */
+    @SuppressWarnings("deprecation")
+    public static void layOutUnderSystemBars(Window window) {
+        window.setDecorFitsSystemWindows(false);
     }
 
     /**

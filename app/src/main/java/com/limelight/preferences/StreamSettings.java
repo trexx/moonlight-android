@@ -29,6 +29,7 @@ import com.limelight.R;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.HdrSupport;
 import com.limelight.utils.UiHelper;
 
 import java.util.Arrays;
@@ -192,8 +193,10 @@ public class StreamSettings extends Activity {
      * <p>The manifest sets {@code enableOnBackInvokedCallback="false"} for this activity so this
      * one path serves both supported boxes. The predictive-back callback that would otherwise be
      * needed exists only from API 33, and the Shield is API 30, so honouring it would mean two
-     * behaviours to keep in step for no gain on a box driven by a remote's Back button.
+     * behaviours to keep in step for no gain on a box driven by a remote's Back button. That is
+     * also why the deprecation (API 33) is suppressed here rather than acted on.
      */
+    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         if (getFragmentManager().getBackStackEntryCount() > 0) {
@@ -661,22 +664,10 @@ public class StreamSettings extends Activity {
                 }
             });
 
-            {
-                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
-
-                // We must now ensure our display is compatible with HDR10
-                boolean foundHdr10 = false;
-                for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                    if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                        foundHdr10 = true;
-                        break;
-                    }
-                }
-
-                if (!foundHdr10) {
-                    LimeLog.info("Excluding HDR toggle based on display capabilities");
-                    removePreference("checkbox_enable_hdr");
-                }
+            // Offer the HDR toggle only where the stream could honour it
+            if (!HdrSupport.displaySupportsHdr10(display)) {
+                LimeLog.info("Excluding HDR toggle based on display capabilities");
+                removePreference("checkbox_enable_hdr");
             }
 
             // Add a listener to the FPS and resolution preference

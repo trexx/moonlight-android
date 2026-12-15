@@ -37,6 +37,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.HdrSupport;
 import com.limelight.utils.ImePreview;
 import com.limelight.utils.ImeTextModel;
 import com.limelight.utils.ShortcutHelper;
@@ -331,7 +332,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // If we're going to use immersive mode, we want to have the entire screen.
         // This replaces SYSTEM_UI_FLAG_LAYOUT_STABLE|LAYOUT_HIDE_NAVIGATION|LAYOUT_FULLSCREEN.
-        getWindow().setDecorFitsSystemWindows(false);
+        UiHelper.layOutUnderSystemBars(getWindow());
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
 
@@ -455,21 +456,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         });
 
-        // Make sure Wi-Fi is fully powered up
-        WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        try {
-            highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
-            highPerfWifiLock.setReferenceCounted(false);
-            highPerfWifiLock.acquire();
-
-            lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
-            lowLatencyWifiLock.setReferenceCounted(false);
-            lowLatencyWifiLock.acquire();
-        } catch (SecurityException e) {
-            // Some Samsung Galaxy S10+/S10e devices throw a SecurityException from
-            // WifiLock.acquire() even though we have android.permission.WAKE_LOCK in our manifest.
-            e.printStackTrace();
-        }
+        acquireWifiLocks();
 
         appName = Game.this.getIntent().getStringExtra(EXTRA_APP_NAME);
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
@@ -506,17 +493,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Check if the user has enabled HDR
         boolean willStreamHdr = false;
         if (prefConfig.enableHdr) {
-            // Start our HDR checklist
-            Display display = getActivityDisplay();
-            Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
-
-            // We must now ensure our display is compatible with HDR10
-            for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                    willStreamHdr = true;
-                    break;
-                }
-            }
+            // The stream's HDR mode is HDR10, so the display has to take HDR10
+            willStreamHdr = HdrSupport.displaySupportsHdr10(getActivityDisplay());
 
             if (!willStreamHdr) {
                 // Nope, no HDR for us :(
@@ -920,7 +898,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Use immersive mode. BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE is the
                 // WindowInsetsController equivalent of SYSTEM_UI_FLAG_IMMERSIVE_STICKY.
-                Game.this.getWindow().setDecorFitsSystemWindows(false);
+                UiHelper.layOutUnderSystemBars(Game.this.getWindow());
                 controller.setSystemBarsBehavior(
                         WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
@@ -939,6 +917,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             h.removeCallbacks(hideSystemUi);
             h.postDelayed(hideSystemUi, delay);
         }
+    }
+
+    /**
+     * Keeps Wi-Fi out of power save for the stream. Released in {@link #onDestroy()}.
+     *
+     * <p>{@code WIFI_MODE_FULL_LOW_LATENCY} (API 29) is the lock that matters while streaming: it
+     * holds while the app is in the foreground with the screen on. {@code WIFI_MODE_FULL_HIGH_PERF}
+     * is deprecated from API 34, where a request for it gets a low-latency lock instead, so on the
+     * Homatics it is a duplicate. On the Shield (API 30) it is still a lock of its own, the one in
+     * effect whenever the low-latency lock is not, and whether that Wi-Fi stack honours the
+     * low-latency lock alone has not been checked. Dropping it is a latency question for the
+     * boxes, not a warning to silence (HARDWARE_TESTING §38).
+     *
+     * <p>No SecurityException handler: the one here was for Samsung Galaxy S10 phones, which threw
+     * despite holding WAKE_LOCK, and neither supported box is one.
+     */
+    @SuppressWarnings("deprecation")
+    private void acquireWifiLocks() {
+        WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+
+        highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
+        highPerfWifiLock.setReferenceCounted(false);
+        highPerfWifiLock.acquire();
+
+        lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
+        lowLatencyWifiLock.setReferenceCounted(false);
+        lowLatencyWifiLock.acquire();
     }
 
     /** {@inheritDoc} Unbinds services and releases the decoder and input plumbing. */
@@ -1595,7 +1600,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /**
      * Handles the batched character events Android still sends for text that has no keycode,
      * forwarding them through the same path as text the IME commits.
+     *
+     * <p>{@code ACTION_MULTIPLE} and {@code getCharacters()} have been deprecated since API 29 with
+     * no replacement, because the framework says it no longer sends them. Soft keyboards still do
+     * (see below), so the path stays until the Homatics shows otherwise (HARDWARE_TESTING §38).
      */
+    @SuppressWarnings("deprecation")
     private boolean handleKeyMultiple(KeyEvent event) {
         // We can receive keys from a software keyboard that don't correspond to any existing
         // KEYCODE value. Android will give those to us as an ACTION_MULTIPLE KeyEvent.
@@ -2453,7 +2463,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(() -> performanceSparklines.setPlots(plots));
     }
 
-    /** {@inheritDoc} Key events from the stream view, before the IME sees them. */
+    /**
+     * {@inheritDoc} Key events from the stream view, before the IME sees them.
+     *
+     * <p>Deprecation suppressed for {@code ACTION_MULTIPLE}, for the reason given on
+     * {@link #handleKeyMultiple}.
+     */
+    @SuppressWarnings("deprecation")
     @Override
     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
         switch (keyEvent.getAction()) {
@@ -2599,7 +2615,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      *
      * <p>Used instead of the key handler because that also fires while the soft keyboard is open,
      * where Back should dismiss the keyboard rather than leave the stream.
+     *
+     * <p>Deprecated from API 33 in favour of {@code OnBackInvokedCallback}, which is API 33 itself.
+     * The manifest sets {@code enableOnBackInvokedCallback="false"} for this activity, so one path
+     * serves the Shield (API 30) and the Homatics alike, and on both this is what Back calls.
      */
+    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         // Instead of "closing" the game activity, open the game menu. The user has to select

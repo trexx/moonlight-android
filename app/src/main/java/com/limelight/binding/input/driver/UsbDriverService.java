@@ -182,6 +182,19 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         }
     }
 
+    /**
+     * @return the {@code UsbDevice} a USB broadcast carries
+     *
+     * <p>Through the untyped {@code getParcelableExtra(String)}, deprecated in API 33. The typed
+     * overload exists only from API 33 and misbehaves there (AndroidX's {@code IntentCompat} uses
+     * it only from 34), and the Shield is API 30, so the Shield would need this call regardless.
+     * One path serves both boxes.
+     */
+    @SuppressWarnings("deprecation")
+    private static UsbDevice usbDeviceExtra(Intent intent) {
+        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+    }
+
     /** Receives USB attach broadcasts and the result of our permission dialog. */
     public class UsbEventReceiver extends BroadcastReceiver {
         @Override
@@ -190,7 +203,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
 
             // Initial attachment broadcast
             if (action.equals(UsbManager.ACTION_USB_DEVICE_ATTACHED)) {
-                final UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                final UsbDevice device = usbDeviceExtra(intent);
 
                 logUsbInterfaces(device);
 
@@ -211,11 +224,11 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             }
             // The device going away, which until now nothing noticed at all
             else if (action.equals(UsbManager.ACTION_USB_DEVICE_DETACHED)) {
-                handleUsbDeviceDetached(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE));
+                handleUsbDeviceDetached(usbDeviceExtra(intent));
             }
             // Subsequent permission dialog completion intent
             else if (action.equals(ACTION_USB_PERMISSION)) {
-                UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                UsbDevice device = usbDeviceExtra(intent);
 
                 // If we got this far, we've already found we're able to handle this device
                 if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
