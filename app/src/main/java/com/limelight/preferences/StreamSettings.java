@@ -237,12 +237,6 @@ public class StreamSettings extends Activity {
             return SettingsScreen.valueOf(args.getString(SCREEN_ARG, SettingsScreen.ROOT.name()));
         }
 
-        private void setValue(String preferenceKey, String value) {
-            ListPreference pref = (ListPreference) findPreference(preferenceKey);
-
-            pref.setValue(value);
-        }
-
         /**
          * Removes a preference from whichever group holds it, and reports whether it was there.
          *
@@ -345,7 +339,12 @@ public class StreamSettings extends Activity {
             nativeFramerateShown = true;
         }
 
-        private void removeValue(String preferenceKey, String value, Runnable onMatched) {
+        /**
+         * Drops {@code value} from a list preference the device cannot honour. If it was the
+         * selected value, {@code fallback} is selected instead and the bitrate is recomputed for
+         * it, so the stored bitrate never belongs to a mode the list no longer offers.
+         */
+        private void removeValue(String preferenceKey, String value, String fallback) {
             int matchingCount = 0;
 
             ListPreference pref = (ListPreference) findPreference(preferenceKey);
@@ -373,7 +372,8 @@ public class StreamSettings extends Activity {
             }
 
             if (pref.getValue().equalsIgnoreCase(value)) {
-                onMatched.run();
+                pref.setValue(fallback);
+                resetBitrateToDefault(PreferenceConfiguration.sharedPreferences(getActivity()), null, null);
             }
 
             // Update the preference with the new list
@@ -576,36 +576,15 @@ public class StreamSettings extends Activity {
             if (maxSupportedResW != 0) {
                 if (maxSupportedResW < 3840) {
                     // 4K is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_4K, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_4K, PreferenceConfiguration.RES_1440P);
                 }
                 if (maxSupportedResW < 2560) {
                     // 1440p is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P, PreferenceConfiguration.RES_1080P);
                 }
                 if (maxSupportedResW < 1920) {
                     // 1080p is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_720P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P, PreferenceConfiguration.RES_720P);
                 }
                 // Never remove 720p
             }
@@ -613,25 +592,12 @@ public class StreamSettings extends Activity {
             if (!PreferenceConfiguration.readPreferences(this.getActivity()).unlockFps) {
                 // We give some extra room in case the FPS is rounded down
                 if (maxSupportedFps < 118) {
-                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "120", new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.FPS_PREF_STRING, "90");
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    // 120 FPS is unsupported
+                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "120", "90");
                 }
                 if (maxSupportedFps < 88) {
-                    // 1080p is unsupported
-                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "90", new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.FPS_PREF_STRING, "60");
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    // 90 FPS is unsupported
+                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "90", "60");
                 }
                 // Never remove 30 FPS or 60 FPS
             }
@@ -639,28 +605,20 @@ public class StreamSettings extends Activity {
 
             // Android L introduces the drop duplicate behavior of releaseOutputBuffer()
             // that the unlock FPS option relies on to not massively increase latency.
-            findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    // HACK: We need to let the preference change succeed before reinitializing to ensure
-                    // it's reflected in the new layout.
-                    final Handler h = new Handler(Looper.getMainLooper());
-                    h.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            // Ensure the activity is still open when this timeout expires
-                            StreamSettings settingsActivity = (StreamSettings) SettingsFragment.this.getActivity();
-                            if (settingsActivity != null) {
-                                // Rebuild this screen over itself rather than the whole tree: the
-                                // frame rate list is all the setting changes, and it is here.
-                                settingsActivity.showScreen(SettingsScreen.VIDEO, false);
-                            }
-                        }
-                    }, 500);
+            findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                // HACK: We need to let the preference change succeed before reinitializing to ensure
+                // it's reflected in the new layout.
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    // Ensure the activity is still open when this timeout expires
+                    if (getActivity() instanceof StreamSettings settingsActivity) {
+                        // Rebuild this screen over itself rather than the whole tree: the
+                        // frame rate list is all the setting changes, and it is here.
+                        settingsActivity.showScreen(SettingsScreen.VIDEO, false);
+                    }
+                }, 500);
 
-                    // Allow the original preference change to take place
-                    return true;
-                }
+                // Allow the original preference change to take place
+                return true;
             });
 
             // Offer the HDR toggle only where the stream could honour it
@@ -671,59 +629,53 @@ public class StreamSettings extends Activity {
 
             // Add a listener to the FPS and resolution preference
             // so the bitrate can be auto-adjusted
-            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                    String valueStr = (String) newValue;
+            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(getActivity());
+                String valueStr = (String) newValue;
 
-                    // Detect if this value is the native resolution option
-                    CharSequence[] values = ((ListPreference)preference).getEntryValues();
-                    boolean isNativeRes = true;
-                    for (int i = 0; i < values.length; i++) {
-                        // Look for a match prior to the start of the native resolution entries
-                        if (valueStr.equals(values[i].toString()) && i < nativeResolutionStartIndex) {
-                            isNativeRes = false;
-                            break;
-                        }
+                // Detect if this value is the native resolution option
+                CharSequence[] values = ((ListPreference)preference).getEntryValues();
+                boolean isNativeRes = true;
+                for (int i = 0; i < values.length; i++) {
+                    // Look for a match prior to the start of the native resolution entries
+                    if (valueStr.equals(values[i].toString()) && i < nativeResolutionStartIndex) {
+                        isNativeRes = false;
+                        break;
                     }
-
-                    // If this is native resolution, show the warning dialog
-                    if (isNativeRes) {
-                        Dialog.displayDialog(getActivity(),
-                                getResources().getString(R.string.title_native_res_dialog),
-                                getResources().getString(R.string.text_native_res_dialog),
-                                false);
-                    }
-
-                    // Write the new bitrate value
-                    resetBitrateToDefault(prefs, valueStr, null);
-
-                    // Allow the original preference change to take place
-                    return true;
                 }
+
+                // If this is native resolution, show the warning dialog
+                if (isNativeRes) {
+                    Dialog.displayDialog(getActivity(),
+                            getResources().getString(R.string.title_native_res_dialog),
+                            getResources().getString(R.string.text_native_res_dialog),
+                            false);
+                }
+
+                // Write the new bitrate value
+                resetBitrateToDefault(prefs, valueStr, null);
+
+                // Allow the original preference change to take place
+                return true;
             });
-            findPreference(PreferenceConfiguration.FPS_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
-                    String valueStr = (String) newValue;
+            findPreference(PreferenceConfiguration.FPS_PREF_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(getActivity());
+                String valueStr = (String) newValue;
 
-                    // If this is native frame rate, show the warning dialog
-                    CharSequence[] values = ((ListPreference)preference).getEntryValues();
-                    if (nativeFramerateShown && values[values.length - 1].toString().equals(newValue.toString())) {
-                        Dialog.displayDialog(getActivity(),
-                                getResources().getString(R.string.title_native_fps_dialog),
-                                getResources().getString(R.string.text_native_res_dialog),
-                                false);
-                    }
-
-                    // Write the new bitrate value
-                    resetBitrateToDefault(prefs, null, valueStr);
-
-                    // Allow the original preference change to take place
-                    return true;
+                // If this is native frame rate, show the warning dialog
+                CharSequence[] values = ((ListPreference)preference).getEntryValues();
+                if (nativeFramerateShown && values[values.length - 1].toString().equals(newValue.toString())) {
+                    Dialog.displayDialog(getActivity(),
+                            getResources().getString(R.string.title_native_fps_dialog),
+                            getResources().getString(R.string.text_native_res_dialog),
+                            false);
                 }
+
+                // Write the new bitrate value
+                resetBitrateToDefault(prefs, null, valueStr);
+
+                // Allow the original preference change to take place
+                return true;
             });
         }
     }
