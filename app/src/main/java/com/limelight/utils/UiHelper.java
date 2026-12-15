@@ -75,7 +75,7 @@ public class UiHelper {
                 view.setPadding(view.getPaddingLeft(),
                         view.getPaddingTop(),
                         view.getPaddingRight(),
-                        windowInsets.getTappableElementInsets().bottom);
+                        windowInsets.getInsets(WindowInsets.Type.tappableElement()).bottom);
                 return windowInsets;
             }
         });
@@ -111,7 +111,7 @@ public class UiHelper {
             @Override
             public WindowInsets onApplyWindowInsets(View view, WindowInsets windowInsets) {
                 // Use the tappable insets so we can draw under the status bar in gesture mode
-                Insets tappableInsets = windowInsets.getTappableElementInsets();
+                Insets tappableInsets = windowInsets.getInsets(WindowInsets.Type.tappableElement());
                 view.setPadding(tappableInsets.left,
                         tappableInsets.top,
                         tappableInsets.right,

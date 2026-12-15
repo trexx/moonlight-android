@@ -16,7 +16,6 @@ import android.preference.ListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceFragment;
 import android.preference.PreferenceGroup;
-import android.preference.PreferenceManager;
 import android.preference.PreferenceScreen;
 import android.util.DisplayMetrics;
 import android.util.Range;
@@ -608,7 +607,7 @@ public class StreamSettings extends Activity {
                     removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_4K, new Runnable() {
                         @Override
                         public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                             setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P);
                             resetBitrateToDefault(prefs, null, null);
                         }
@@ -619,7 +618,7 @@ public class StreamSettings extends Activity {
                     removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P, new Runnable() {
                         @Override
                         public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                             setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P);
                             resetBitrateToDefault(prefs, null, null);
                         }
@@ -630,7 +629,7 @@ public class StreamSettings extends Activity {
                     removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P, new Runnable() {
                         @Override
                         public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                             setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_720P);
                             resetBitrateToDefault(prefs, null, null);
                         }
@@ -645,7 +644,7 @@ public class StreamSettings extends Activity {
                     removeValue(PreferenceConfiguration.FPS_PREF_STRING, "120", new Runnable() {
                         @Override
                         public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                             setValue(PreferenceConfiguration.FPS_PREF_STRING, "90");
                             resetBitrateToDefault(prefs, null, null);
                         }
@@ -656,7 +655,7 @@ public class StreamSettings extends Activity {
                     removeValue(PreferenceConfiguration.FPS_PREF_STRING, "90", new Runnable() {
                         @Override
                         public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                            SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                             setValue(PreferenceConfiguration.FPS_PREF_STRING, "60");
                             resetBitrateToDefault(prefs, null, null);
                         }
@@ -715,7 +714,7 @@ public class StreamSettings extends Activity {
             findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                    SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                     String valueStr = (String) newValue;
 
                     // Detect if this value is the native resolution option
@@ -747,7 +746,7 @@ public class StreamSettings extends Activity {
             findPreference(PreferenceConfiguration.FPS_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
                 @Override
                 public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
+                    SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(SettingsFragment.this.getActivity());
                     String valueStr = (String) newValue;
 
                     // If this is native frame rate, show the warning dialog
