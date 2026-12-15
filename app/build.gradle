@@ -52,7 +52,11 @@ android {
     // the NDK first.
     ndkVersion = "30.0.16248370"
 
+    // Android 17 QPR2 (platform 37.2): the newest stable SDK. It changes only which APIs and
+    // lint checks the compiler sees; runtime behaviour follows targetSdk below. Like the NDK,
+    // Renovate does not move it, and the GitHub runner image ships this platform.
     compileSdk = 37
+    compileSdkMinor = 2
 
     namespace = 'com.limelight'
 

@@ -234,7 +234,7 @@ The Shield TV sitting at API 30 is why `minSdk` is 30, and it means **an API-gat
 reaches only one of the two devices**. State which when you add one: `PerformanceHintManager`
 (API 31) is the existing example — it helps the Homatics and does nothing on the Shield.
 
-- `minSdk 30`, `compileSdk 37`, `targetSdk 34`.
+- `minSdk 30`, `compileSdk 37.2` (`compileSdk = 37` plus `compileSdkMinor = 2`), `targetSdk 34`.
 - `targetSdk` is **deliberately** behind `compileSdk`: API 35 force-enables edge-to-edge and
   changes insets handling, which collides with `Game`'s immersive-mode code for no benefit to a
   fullscreen streaming client. Do not "fix" this.

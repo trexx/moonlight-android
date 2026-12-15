@@ -119,9 +119,9 @@ Taken on an Android TV box streaming Steam from Sunshine.
   submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is compiled in for both
   ABIs, including the ARMv8 extensions in the 32-bit build. Native library: 2.2 MB →
   ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
-* Toolchain, kept current by Renovate except for the JDK and NDK, which are bumped by hand:
+* Toolchain, kept current by Renovate except for the JDK, NDK and compileSdk, which are bumped by hand:
   * AGP 9.5.3, Gradle 9.9.4, Java 25, NDK r30
-  * compileSdk 37, minSdk 30, targetSdk 34
+  * compileSdk 37.2, minSdk 30, targetSdk 34
   * OkHttp 5.5.1, BouncyCastle 1.87, libusb 1.0.30
 * Raising minSdk to 30 removed 111 OS-version checks and the rooted build flavour; the branch is
   roughly 48,000 lines lighter than upstream.
