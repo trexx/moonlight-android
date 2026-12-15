@@ -5,7 +5,6 @@ import android.app.AlertDialog;
 import android.app.GameManager;
 import android.app.GameState;
 import android.content.Context;
-import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.graphics.Insets;
 import android.os.Build;
@@ -67,22 +66,6 @@ public class UiHelper {
         setGameModeStatus(context, false, false);
     }
 
-    /** Insets a view below the status bar, for screens drawn edge to edge. */
-    public static void applyStatusBarPadding(View view) {
-        // This applies the padding that we omitted in notifyNewRootView() on Q
-        view.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View view, WindowInsets windowInsets) {
-                view.setPadding(view.getPaddingLeft(),
-                        view.getPaddingTop(),
-                        view.getPaddingRight(),
-                        windowInsets.getInsets(WindowInsets.Type.tappableElement()).bottom);
-                return windowInsets;
-            }
-        });
-        view.requestApplyInsets();
-    }
-
     /**
      * Applies the app's window conventions to a newly set content view.
      *
@@ -108,22 +91,19 @@ public class UiHelper {
         // Draw under the status bar.
         //
         // Using getDecorView() here breaks the translucent status/navigation bar when gestures are disabled
-        activity.findViewById(android.R.id.content).setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-            @Override
-            public WindowInsets onApplyWindowInsets(View view, WindowInsets windowInsets) {
-                // Use the tappable insets so we can draw under the status bar in gesture mode
-                Insets tappableInsets = windowInsets.getInsets(WindowInsets.Type.tappableElement());
-                view.setPadding(tappableInsets.left,
-                        tappableInsets.top,
-                        tappableInsets.right,
-                        0);
+        activity.findViewById(android.R.id.content).setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            // Use the tappable insets so we can draw under the status bar in gesture mode
+            Insets tappableInsets = windowInsets.getInsets(WindowInsets.Type.tappableElement());
+            view.setPadding(tappableInsets.left,
+                    tappableInsets.top,
+                    tappableInsets.right,
+                    0);
 
-                // A phone also made the navigation bar translucent here when it had a bottom
-                // inset, through FLAG_TRANSLUCENT_NAVIGATION (deprecated since API 30). Android
-                // TV has no navigation bar, so on both supported boxes that inset is zero and the
-                // flag was only ever cleared, never set.
-                return windowInsets;
-            }
+            // A phone also made the navigation bar translucent here when it had a bottom inset,
+            // through FLAG_TRANSLUCENT_NAVIGATION (deprecated since API 30). Android TV has no
+            // navigation bar, so on both supported boxes that inset is zero and the flag was only
+            // ever cleared, never set.
+            return windowInsets;
         });
 
         // Lay out edge-to-edge so the insets listener above controls the padding.
@@ -149,98 +129,42 @@ public class UiHelper {
      * settings, which is usually what fixes it.
      */
     public static void showDecoderCrashDialog(Activity activity) {
-        final SharedPreferences prefs = activity.getSharedPreferences("DecoderTombstone", 0);
-        final int crashCount = prefs.getInt("CrashCount", 0);
+        SharedPreferences prefs = activity.getSharedPreferences("DecoderTombstone", 0);
+        int crashCount = prefs.getInt("CrashCount", 0);
         int lastNotifiedCrashCount = prefs.getInt("LastNotifiedCrashCount", 0);
 
         // Remember the last crash count we notified at, so we don't
         // display the crash dialog every time the app is started until
         // they stream again
         if (crashCount != 0 && crashCount != lastNotifiedCrashCount) {
+            // Mark the notification as acknowledged on dismissal
+            Runnable markAcknowledged =
+                    () -> prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply();
             if (crashCount % 3 == 0) {
                 // At 3 consecutive crashes, we'll forcefully reset their settings
                 PreferenceConfiguration.resetStreamingSettings(activity);
                 Dialog.displayDialog(activity,
                         activity.getResources().getString(R.string.title_decoding_reset),
                         activity.getResources().getString(R.string.message_decoding_reset),
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                // Mark notification as acknowledged on dismissal
-                                prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply();
-                            }
-                        });
+                        markAcknowledged);
             }
             else {
                 Dialog.displayDialog(activity,
                         activity.getResources().getString(R.string.title_decoding_error),
                         activity.getResources().getString(R.string.message_decoding_error),
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                // Mark notification as acknowledged on dismissal
-                                prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply();
-                            }
-                        });
+                        markAcknowledged);
             }
         }
     }
 
     /** Confirms quitting an app that is already running, since another client may be using it. */
-    public static void displayQuitConfirmationDialog(Activity parent, final Runnable onYes, final Runnable onNo) {
-        DialogInterface.OnClickListener dialogClickListener = new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                switch (which){
-                    case DialogInterface.BUTTON_POSITIVE:
-                        if (onYes != null) {
-                            onYes.run();
-                        }
-                        break;
-
-                    case DialogInterface.BUTTON_NEGATIVE:
-                        if (onNo != null) {
-                            onNo.run();
-                        }
-                        break;
-                }
-            }
-        };
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(parent);
-        builder.setMessage(parent.getResources().getString(R.string.applist_quit_confirmation))
-                .setPositiveButton(parent.getResources().getString(R.string.yes), dialogClickListener)
-                .setNegativeButton(parent.getResources().getString(R.string.no), dialogClickListener)
-                .show();
+    public static void displayQuitConfirmationDialog(Activity parent, Runnable onYes, Runnable onNo) {
+        showConfirmation(parent, null, R.string.applist_quit_confirmation, onYes, onNo);
     }
 
     /** Confirms removing a host, which also discards its pairing and cached data. */
-    public static void displayDeletePcConfirmationDialog(Activity parent, ComputerDetails computer, final Runnable onYes, final Runnable onNo) {
-        DialogInterface.OnClickListener dialogClickListener = new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                switch (which){
-                    case DialogInterface.BUTTON_POSITIVE:
-                        if (onYes != null) {
-                            onYes.run();
-                        }
-                        break;
-
-                    case DialogInterface.BUTTON_NEGATIVE:
-                        if (onNo != null) {
-                            onNo.run();
-                        }
-                        break;
-                }
-            }
-        };
-
-        AlertDialog.Builder builder = new AlertDialog.Builder(parent);
-        builder.setMessage(parent.getResources().getString(R.string.delete_pc_msg))
-                .setTitle(computer.name)
-                .setPositiveButton(parent.getResources().getString(R.string.yes), dialogClickListener)
-                .setNegativeButton(parent.getResources().getString(R.string.no), dialogClickListener)
-                .show();
+    public static void displayDeletePcConfirmationDialog(Activity parent, ComputerDetails computer, Runnable onYes, Runnable onNo) {
+        showConfirmation(parent, computer.name, R.string.delete_pc_msg, onYes, onNo);
     }
 
     /**
@@ -251,31 +175,28 @@ public class UiHelper {
      * entering a PIN on it. The menu entry also sits next to Delete PC, and this menu is driven
      * with a remote.
      */
-    public static void displayUnpairConfirmationDialog(Activity parent, ComputerDetails computer, final Runnable onYes, final Runnable onNo) {
-        DialogInterface.OnClickListener dialogClickListener = new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                switch (which){
-                    case DialogInterface.BUTTON_POSITIVE:
-                        if (onYes != null) {
-                            onYes.run();
-                        }
-                        break;
+    public static void displayUnpairConfirmationDialog(Activity parent, ComputerDetails computer, Runnable onYes, Runnable onNo) {
+        showConfirmation(parent, computer.name, R.string.unpair_confirmation, onYes, onNo);
+    }
 
-                    case DialogInterface.BUTTON_NEGATIVE:
-                        if (onNo != null) {
-                            onNo.run();
-                        }
-                        break;
-                }
-            }
-        };
+    /**
+     * Shows a Yes/No dialog. Either callback may be null; dismissing the dialog with Back runs
+     * neither, as it did when each confirmation built its own click listener.
+     */
+    private static void showConfirmation(Activity parent, String title, int messageRes, Runnable onYes, Runnable onNo) {
+        AlertDialog.Builder builder = new AlertDialog.Builder(parent)
+                .setMessage(messageRes)
+                .setPositiveButton(R.string.yes, (dialog, which) -> runIfSet(onYes))
+                .setNegativeButton(R.string.no, (dialog, which) -> runIfSet(onNo));
+        if (title != null) {
+            builder.setTitle(title);
+        }
+        builder.show();
+    }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(parent);
-        builder.setMessage(parent.getResources().getString(R.string.unpair_confirmation))
-                .setTitle(computer.name)
-                .setPositiveButton(parent.getResources().getString(R.string.yes), dialogClickListener)
-                .setNegativeButton(parent.getResources().getString(R.string.no), dialogClickListener)
-                .show();
+    private static void runIfSet(Runnable action) {
+        if (action != null) {
+            action.run();
+        }
     }
 }
