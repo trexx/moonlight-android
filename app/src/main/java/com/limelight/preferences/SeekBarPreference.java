@@ -23,7 +23,12 @@ import java.util.Locale;
  *
  * <p>Custom rather than the platform's because these sliders need a minimum as well as a maximum
  * (the deadzone setting goes negative, for compensation) and a step size other than one.
+ *
+ * <p>{@code DialogPreference} is part of {@code android.preference}, deprecated in API 29 but
+ * still in the platform at API 37, which the settings screen keeps by choice; see
+ * {@link StreamSettings} for why. The class-level suppression covers that family only.
  */
+@SuppressWarnings("deprecation")
 public class SeekBarPreference extends DialogPreference
 {
     private static final String ANDROID_SCHEMA_URL = "http://schemas.android.com/apk/res/android";

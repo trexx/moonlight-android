@@ -219,6 +219,19 @@ java {
     }
 }
 
+// Deprecation warnings fail the build. javac only prints a one-line "uses or overrides a
+// deprecated API" note without -Xlint:deprecation, and the build cache replays a cached compile
+// without printing even that, so new deprecated calls went unseen until 200 had built up. A
+// deprecation that cannot be acted on for one of the two boxes (the Shield is API 30, so a
+// replacement added in 31-33 does not reach it) goes in a small @SuppressWarnings helper with the
+// reason, as HdrSupport and UiHelper.layOutUnderSystemBars() do; android.preference and
+// android.app.Fragment are suppressed class-wide in the settings screen by choice (StreamSettings).
+// -Werror applies to every warning javac emits by default, not only deprecation, which is
+// intended: there are none today and a new one should be looked at, not scrolled past.
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += ['-Xlint:deprecation', '-Werror']
+}
+
 // SettingsTreeTest reads res/xml straight from the source tree, which Gradle cannot infer. Without
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.

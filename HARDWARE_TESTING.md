@@ -3106,6 +3106,71 @@ Both ABIs build with no warnings, and lint and the unit tests pass. Not yet run 
       summary on the same host and network. Expect none; this is the check that the per-packet
       masks really are noise.
 
+## 38. Deprecated API clean-up
+
+The Java build now fails on any deprecation warning (`-Xlint:deprecation -Werror`). Getting to
+zero took four kinds of change, and three of them need checking on the boxes:
+
+- **Deleted phone-only code.** Checks that are always true on a television went, along with what
+  they guarded: the non-TV refresh-rate branch in `Game`, `FLAG_FULLSCREEN`, the display-cutout
+  "Native Full-Screen" resolution in the settings, and the `FLAG_TRANSLUCENT_NAVIGATION` toggle in
+  `UiHelper`. All of it relies on both boxes reporting `android.hardware.type.television`, which
+  the Android TV CDD requires.
+- **Old calls kept on purpose, behind a narrow suppression.** Each one either has no replacement
+  on the Shield (API 30) or has one that has not been tried on the Homatics (API 34). The comment
+  at each site points here.
+- **`SpinnerDialog` rebuilt** on `AlertDialog` with a framework `ProgressBar`, because
+  `ProgressDialog` is deprecated. This is the "Connecting..." dialog and the other blocking
+  progress dialogs.
+- **Settings opened by file name.** `PreferenceManager.getDefaultSharedPreferences()` is replaced
+  by `PreferenceConfiguration.sharedPreferences()`, which opens the same
+  `<package>_preferences` file by name. A unit test pins the name, and an upgrade install should
+  show it is the same file.
+
+Nothing on a per-frame path changed. The key-frame flag in the submit path is the same constant
+under its current name. Not yet run on either box.
+
+- [ ] **Both boxes report the television feature.**
+      `adb shell pm list features | grep -E 'television|leanback'` lists
+      `android.hardware.type.television` on each. If either box lacks it, the deleted branches
+      were live there and the commit that removed them has to be revisited.
+- [ ] **Settings survive an upgrade.** Install over the previous build without uninstalling. Every
+      setting reads as before, so the file opened by name is the one the old call opened.
+- [ ] **The settings lists are unchanged.** The resolution list offers native modes only above
+      4K, as before, under the "Native" label. The HDR toggle appears exactly where it did: on the
+      Homatics and the Shield with an HDR10 display attached, and not without one.
+- [ ] **HDR streams as before** on an HDR10 display, on both boxes. `HdrSupport` still reads
+      `HdrCapabilities.getSupportedHdrTypes()`, deprecated in API 34. On the Homatics, compare it
+      with what the current mode reports (`Display.Mode.getSupportedHdrTypes()`, or per-mode HDR
+      types in `adb shell dumpsys display` if it lists them). If the two agree for every mode the
+      box offers, the Homatics can move to the per-mode call. If they differ, record how.
+- [ ] **Wi-Fi locks during a stream, if streaming over Wi-Fi.** `adb shell dumpsys wifi` while
+      streaming shows what is held. The app takes both `WIFI_MODE_FULL_HIGH_PERF` (deprecated in
+      API 34) and `WIFI_MODE_FULL_LOW_LATENCY`. On the Homatics the first should show up as a
+      second low-latency lock. On the Shield it is its own lock. The open question is whether the
+      Shield's Wi-Fi honours the low-latency lock alone. To settle it, A/B a build without the
+      high-perf lock on the same host and network, using the end-of-stream network latency and
+      the jitter it reports, not the overlay. Remove the lock only if the Shield shows no
+      difference.
+- [ ] **Soft keyboard text with no keycode reaches the host on the Homatics.** During a stream,
+      type an emoji or an accented character from the on-screen keyboard. The deprecated
+      `ACTION_MULTIPLE` path in `Game.handleKeyMultiple()` stays until something shows Android 14
+      keyboards no longer send it. A temporary log line in that method settles which path the
+      text took. If it never fires on either box with the keyboards in use, the method can go.
+- [ ] **Rumble feels the same** on both boxes with an Android-enumerated pad. The vibrator calls
+      moved into helpers, but the calls themselves did not change, so any difference is a
+      regression. Pads driven over USB by this app do not use them.
+- [ ] **USB pads attach.** Plug in a pad that `UsbDriverService` drives (§2, §4). It asks for
+      permission, is claimed, and is released on unplug. The device now comes out of the intent
+      through one helper instead of three call sites.
+- [ ] **The progress dialog looks right on a television.** Connect to a host. The spinner sits to
+      the left of the message, the dialog's padding matches the other dialogs, nothing falls in
+      the overscan border, the message updates as the connection advances, and Back cancels.
+- [ ] **Bars stay hidden and layouts unchanged.** Browse and the stream look as they did, with no
+      system bar flash on entering or leaving a stream. `FLAG_FULLSCREEN` and
+      `FLAG_TRANSLUCENT_NAVIGATION` are gone, and the three `setDecorFitsSystemWindows(false)`
+      calls go through one helper.
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3143,3 +3208,5 @@ Both ABIs build with no warnings, and lint and the unit tests pass. Not yet run 
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
+| §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
+| §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |

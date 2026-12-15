@@ -254,16 +254,17 @@ how regressions get reintroduced.
 
 ## Modernisation
 
-Source and target level are **Java 25**. Of the modern constructs, three are in use: `var`
-(`UsbDriverService`, `XboxWirelessDongle`), records (`GameMenu.MenuOption`,
-`ComputerDetails.AddressTuple`) and switch expressions (`BrowseState`). Pattern-matching
-`instanceof` and text blocks appear nowhere yet. Nothing is known to be broken; they simply have
-not been reached for.
+Source and target level are **Java 25**. In use so far: `var` (`UsbDriverService`,
+`XboxWirelessDongle`), records (`TextKeyPlanner`, `BrowseMenuLayout`, `GameMenu.MenuOption`,
+`ComputerDetails.AddressTuple` and others), switch expressions (`BrowseState`, `KeyboardTranslator`,
+`PreferenceConfiguration` and others), pattern-matching `instanceof` (`UsbDriverService`, `NvHTTP`,
+`CachedAppAssetLoader`) and one sealed interface (`TextKeyPlanner.Step`). Text blocks appear
+nowhere yet. Nothing is known to be broken.
 
-That means the first use of one is also its first test of the toolchain. Build and run the tests
-before leaning on it widely. Records rely on D8 desugaring below API 33 and now ship in a release
-build, so that path is exercised — but neither record is on a per-frame path, and nothing has
-verified their behaviour on the Shield at API 30 beyond the app running.
+A construct's first use is also its first test of the toolchain, so build and run the tests
+before relying on one widely. Records rely on D8 desugaring below API 33 and ship in a release
+build, so that path is exercised. No record is on a per-frame path, and nothing has verified their
+behaviour on the Shield at API 30 beyond the app running.
 
 Most of this codebase is inherited from upstream Moonlight and written in a much older style.
 Modernise what you touch, where it makes the code clearer:
@@ -279,6 +280,26 @@ the diff stays reviewable and a regression stays attributable. If a file needs a
 that is its own commit.
 
 `app/src/main/jni/` is vendored C from submodules — do not modernise or reformat it.
+
+**Deprecation warnings fail the build.** `app/build.gradle` compiles with `-Xlint:deprecation
+-Werror`. Without them javac prints only a one-line note, and the build cache hides even that, so
+about 200 had accumulated unseen. When a call you add or touch is deprecated:
+
+- If the replacement exists at API 30, use it.
+- If it guards behaviour only a phone can reach (display cutouts, navigation bars, Battery
+  Saver refresh caps), delete it. Both boxes are televisions.
+- If the replacement is newer than API 30, or behaves differently in a way neither box has been
+  checked for, keep the old call. Put it in the smallest method that covers it, annotate that
+  method with `@SuppressWarnings("deprecation")`, and say in its comment why and what would let
+  it go. `HdrSupport` and `UiHelper.layOutUnderSystemBars()` are the pattern. Do not fork the code
+  by API level only to silence a warning: the Shield needs the old call anyway, and two paths
+  double the hardware checks.
+
+Do not suppress deprecation for a whole class. The exceptions are `StreamSettings` and
+`SeekBarPreference`, which are built on `android.preference` and `android.app.Fragment` by choice.
+Both are deprecated but still in the platform at API 37. The AndroidX preference library was
+considered and declined: it adds a dependency and a second fragment stack, and no user on either
+box would see a difference. Revisit that only if a platform release removes them.
 
 ---
 

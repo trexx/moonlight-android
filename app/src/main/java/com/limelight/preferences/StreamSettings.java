@@ -50,7 +50,16 @@ import java.util.Arrays;
  *
  * <p>Some changes require rebuilding a screen, which is why the fragment is recreated rather than
  * updated in place after those.
+ *
+ * <p>Deprecation warnings are suppressed for the whole class, nested fragment included, because
+ * nearly every line touches {@code android.preference} (deprecated in API 29) or
+ * {@code android.app.Fragment} (API 28). Both are still in the platform at API 37 and are what
+ * this screen is built on by choice: the AndroidX preference library would add a dependency, a
+ * second fragment stack and its own theming for no change a user could see on either box. Move off
+ * them only if a platform release actually removes them. Anything deprecated here that is not
+ * part of those two families should be fixed rather than left under this annotation.
  */
+@SuppressWarnings("deprecation")
 public class StreamSettings extends Activity {
     private int previousDisplayPixelCount;
 
@@ -194,9 +203,9 @@ public class StreamSettings extends Activity {
      * one path serves both supported boxes. The predictive-back callback that would otherwise be
      * needed exists only from API 33, and the Shield is API 30, so honouring it would mean two
      * behaviours to keep in step for no gain on a box driven by a remote's Back button. That is
-     * also why the deprecation (API 33) is suppressed here rather than acted on.
+     * also why this method's deprecation (API 33) is left to the class-level suppression rather
+     * than acted on; it is the one exception to that annotation's preference-and-fragment scope.
      */
-    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         if (getFragmentManager().getBackStackEntryCount() > 0) {
