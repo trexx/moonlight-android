@@ -25,4 +25,4 @@
 	# The release tag, as for libusb. Mbed TLS tags each release twice (mbedtls-3.6.7 and
 	# v3.6.7, same commit); the v form is the one Renovate parses as semver. renovate.json
 	# holds it on the 3.6 LTS line.
-	branch = v3.6.7
+	branch = v3.6.8

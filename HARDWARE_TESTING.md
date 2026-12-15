@@ -2966,6 +2966,30 @@ file. §20's figure of 54 was counted some other way, which is not recorded.
       is used with. `libxow-driver.so` changed the most, and its C++ exception handling is what
       lost the demangler.
 
+## 37. Mbed TLS 3.6.8
+
+Mbed TLS moved from 3.6.7 to 3.6.8, still on the 3.6 LTS line. Most of the release fixes TLS,
+X.509 and ECC, which this build compiles out (`moonlight_mbedtls_config.h` keeps only AES-CBC,
+AES-GCM and CTR-DRBG). Three changes reach code that is built:
+
+- **Spectre v1 hardening (CVE-2026-115493, CVE-2026-93833).** These are on by default, since
+  `MBEDTLS_SPECTRE_V1_COUNTERMEASURES` is not set to 0. In `aes.c` and `gcm.c` the masks sit only
+  in the software fallback, which neither box takes because both use the ARMv8 crypto
+  extensions (§20). In `cipher.c`, which PSA's built-in cipher driver calls for CBC, each
+  `mbedtls_cipher_update()` and `set_iv()` gains a few masked compares. That is a handful of ALU
+  instructions per packet next to the microseconds of AES in §20's table.
+- **`getrandom()` for PSA initialisation** on bionic instead of `/dev/urandom`, once per stream.
+- **Size:** `libmoonlight-core.so` grew by about 450 bytes per ABI. `aesce.o` for `armeabi-v7a`
+  still holds 16 `aese.8` and 13 `aesmc.8`, as in §36.
+
+Both ABIs build with no warnings, and lint and the unit tests pass. Not yet run on either box.
+
+- [ ] **A stream starts and decrypts on both boxes.** Video, audio and input all decrypt: the
+      decrypt-failure counters (§34) read zero in the overlay and the end-of-stream summary.
+- [ ] **No change in network or decode latency** against a 3.6.7 build, from the end-of-stream
+      summary on the same host and network. Expect none; this is the check that the per-packet
+      masks really are noise.
+
 ## Hardware still needed
 
 | Needed for | Hardware |

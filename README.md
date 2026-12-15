@@ -115,7 +115,7 @@ Taken on an Android TV box streaming Steam from Sunshine.
 
 ### Under the hood
 
-* **Mbed TLS 3.6.7** on its PSA API replaces OpenSSL 1.1.1 for stream crypto, built from a
+* **Mbed TLS 3.6.8** on its PSA API replaces OpenSSL 1.1.1 for stream crypto, built from a
   submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is compiled in for both
   ABIs, including the ARMv8 extensions in the 32-bit build. Native library: 2.2 MB →
   ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
