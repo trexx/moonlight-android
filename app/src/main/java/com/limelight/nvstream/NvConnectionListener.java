@@ -14,9 +14,16 @@ public interface NvConnectionListener {
     void stageStarting(String stage);
     /** A connection stage finished successfully. */
     void stageComplete(String stage);
-    // Returns true if the caller should retry the stage rather than give up. Only the
-    // app launch stage honours this today; see NvConnection.start().
-    boolean stageFailed(String stage, int portFlags, int errorCode);
+    /**
+     * The app launch stage failed and will be tried again after a pause. Only that stage retries,
+     * and whether it does is NvConnection's decision (see {@code LaunchRetry}), not the listener's.
+     */
+    void stageRetrying(String stage);
+    /**
+     * A connection stage failed for good and the connection will not start. The error code is 0
+     * when the failure carries none, as a launch the host refused without an HTTP error does.
+     */
+    void stageFailed(String stage, int portFlags, int errorCode);
     
     /** Every stage completed and the stream is live. */
     void connectionStarted();

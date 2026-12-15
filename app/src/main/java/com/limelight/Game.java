@@ -2064,25 +2064,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    /** {@inheritDoc} Tells the user the host is not ready yet, rather than that it failed. */
+    @Override
+    public void stageRetrying(String stage) {
+        runOnUiThread(() -> {
+            if (spinner != null) {
+                spinner.setMessage(getResources().getString(R.string.conn_starting_retry));
+            }
+        });
+    }
+
     /**
      * {@inheritDoc}
      *
-     * @return true to retry the stage. Only the app launch stage retries, and only when the
-     *         failure looks like the host still finishing with a previous session.
+     * <p>Always ends with the failure dialog. This used to answer "retry" to any failure without
+     * an error code and show nothing, which left the launch stuck on the retry message once
+     * NvConnection ran out of attempts, and would have done the same for a native stage that
+     * failed with code 0. Retrying is now NvConnection's call, made before this is reached.
      */
     @Override
-    public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
-        // A failure with no error code is usually a host that is reachable but not ready to
-        // launch yet. Tell the caller to retry instead of tearing the session down.
-        if (errorCode == 0) {
-            runOnUiThread(() -> {
-                if (spinner != null) {
-                    spinner.setMessage(getResources().getString(R.string.conn_starting_retry));
-                }
-            });
-            return true;
-        }
-
+    public void stageFailed(final String stage, final int portFlags, final int errorCode) {
         runOnUiThread(() -> {
             if (spinner != null) {
                 spinner.dismiss();
@@ -2098,7 +2099,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     Toast.makeText(Game.this, getResources().getText(R.string.video_decoder_init_failed), Toast.LENGTH_LONG).show();
                 }
 
-                String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage +" (error "+errorCode+")";
+                // A launch the host refused without an HTTP error has no code to show; its reason
+                // arrives separately, through displayMessage().
+                String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage
+                        + (errorCode != 0 ? " (error " + errorCode + ")" : "");
 
                 if (portFlags != 0) {
                     dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
@@ -2108,8 +2112,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_error_title), dialogText, true);
             }
         });
-
-        return false;
     }
 
     /**

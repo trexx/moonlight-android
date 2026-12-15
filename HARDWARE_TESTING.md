@@ -3171,6 +3171,41 @@ under its current name. Not yet run on either box.
       `FLAG_TRANSLUCENT_NAVIGATION` are gone, and the three `setDecorFitsSystemWindows(false)`
       calls go through one helper.
 
+## 39. A failed app launch always ends in a dialog
+
+Before this change, a launch the host refused without an HTTP error code could never be reported.
+That covers this client not being paired, the app missing from the host's list, a session started
+by another device, and a plain "Failed to launch application". `Game.stageFailed()` answered
+"retry" to every failure with error code 0 and showed nothing. After five attempts `NvConnection`
+gave up without a callback. The user saw one toast per attempt and then a spinner stuck on
+"Waiting for the host to be ready…".
+
+The retry decision now lives in `LaunchRetry`, which reports exactly one final failure whenever it
+stops. A unit test pins that. Failures where the host named a reason (not paired, HEVC or AV1
+needed above 4K, app not in the list, HTTP 470/525/599 for a session that is not ours or is
+minimised, a malformed server version) now fail on the first attempt. Only a bare refusal to
+launch, resume or quit, and IO or parse errors, are retried: up to five attempts two seconds
+apart, as before. A host-specific HTTP error is still not retried. `stageFailed()` always shows the
+dialog now, with the error code left out when there is none. The reason arrives as a toast just
+before the dialog, once instead of once per attempt.
+
+Each retry is logged as `Launch attempt N of 5 failed, retrying: …`, and the final failure as
+`Launch failed on attempt N of 5`. On the Homatics, clear `persist.log.tag` first (CLAUDE.md,
+*Profiling*). Not yet run on either box.
+
+- [ ] **The wake-up case still recovers.** Put the host to sleep, wake it, and start an app from
+      the box straight away. The spinner should show "Waiting for the host to be ready…" and the
+      stream should then start. The log shows which failure the waking host produces. If it is
+      one of the reasons now classed as definitive, that class is wrong for this host, and
+      `startApp()` needs to return it as retryable instead.
+- [ ] **An unpaired client fails at once.** Unpair from the host's side (Sunshine's web UI), then
+      start an app from the box. Expect one "Device not paired" toast and the failure dialog
+      within a second or two. Before the fix this was five toasts over about ten seconds and then
+      a spinner that never cleared.
+- [ ] **Exhausted retries end in the dialog.** Stop Sunshine on a host the box still sees as
+      online, then start an app. Expect five attempts over eight seconds or more (each also waits for its connection to time out), then the dialog
+      naming TCP 47984 and 47989.
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3210,3 +3245,4 @@ under its current name. Not yet run on either box.
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
+| §39 wake-up | A host that sleeps, and a way to wake it (Wake-on-LAN from the box, or by hand) |

@@ -144,6 +144,8 @@ Robolectric:
 - `GameMenuLayout`, `BrowseMenuLayout` — the menus' state and row lists, split from the Activities
   that display them.
 - `ControllerLedColor` — was already pure.
+- `LaunchRetry` — the app launch stage's retry loop, split from `NvConnection`, which needs a host;
+  it reports through an interface and `NvConnection` logs.
 
 `SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
