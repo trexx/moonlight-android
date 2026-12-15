@@ -3195,38 +3195,57 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
          * different set of lights, and opening a session for one that no longer has an
          * RGB-controllable light is what took the app down. Building the request first means the
          * session is only opened once there is something to put in it.
+         *
+         * <p>Re-enumerating narrows that race; it does not close it. The device can still go away
+         * between the enumeration and the request, and every call here is a binder transaction that
+         * system_server answers with a RuntimeException when it does. This runs on a Looper thread
+         * of our own, where an uncaught exception kills the process, so a light bar - which is
+         * cosmetic - could end the stream. Failures are therefore swallowed (upstream 51fc9c2b).
+         * Only the first one per device is logged: a game fading the light bar sends updates
+         * faster than a person can read, and a dead session fails every one of them.
          */
         public final Runnable setLedStateRunnable = new Runnable() {
             @TargetApi(31)
             @Override
             public void run() {
-                LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
+                try {
+                    LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
 
-                // Set the RGB value for each RGB-controllable LED on the device
-                boolean hasRgbLight = false;
-                LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
-                for (Light light : inputDevice.getLightsManager().getLights()) {
-                    if (light.hasRgbControl()) {
-                        lightsRequestBuilder.addLight(light, lightState);
-                        hasRgbLight = true;
+                    // Set the RGB value for each RGB-controllable LED on the device
+                    boolean hasRgbLight = false;
+                    LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
+                    for (Light light : inputDevice.getLightsManager().getLights()) {
+                        if (light.hasRgbControl()) {
+                            lightsRequestBuilder.addLight(light, lightState);
+                            hasRgbLight = true;
+                        }
+                    }
+
+                    if (!hasRgbLight) {
+                        return;
+                    }
+
+                    // Create a new light session if one doesn't already exist
+                    if (lightsSession == null) {
+                        // Logged once per device rather than per colour change, so the log says whether
+                        // the path is live on a box without spamming it while a game fades the light bar.
+                        LimeLog.info("Opening LightsSession for controller: " + name);
+                        lightsSession = inputDevice.getLightsManager().openSession();
+                    }
+
+                    lightsSession.requestLights(lightsRequestBuilder.build());
+                } catch (RuntimeException e) {
+                    if (!ledFailureLogged) {
+                        ledFailureLogged = true;
+                        LimeLog.warning("Failed to update LED for controller " + name + ": " + e);
                     }
                 }
-
-                if (!hasRgbLight) {
-                    return;
-                }
-
-                // Create a new light session if one doesn't already exist
-                if (lightsSession == null) {
-                    // Logged once per device rather than per colour change, so the log says whether
-                    // the path is live on a box without spamming it while a game fades the light bar.
-                    LimeLog.info("Opening LightsSession for controller: " + name);
-                    lightsSession = inputDevice.getLightsManager().openSession();
-                }
-
-                lightsSession.requestLights(lightsRequestBuilder.build());
             }
         };
+
+        // Whether setLedStateRunnable has already logged a failure for this device. Only touched
+        // from the background thread that runs it, so it needs no synchronisation.
+        private boolean ledFailureLogged;
 
         @Override
         public void destroy() {

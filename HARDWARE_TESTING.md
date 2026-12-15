@@ -2893,6 +2893,26 @@ and usually has no waiter. Video does not use these queues, because both boxes u
 
 ---
 
+## 35. Upstream app fixes: LED, early `onCreate()` exit, pairing name
+
+Ported from upstream moonlight-android `51fc9c2b`, `28f26d2a` and `f7175201`.
+
+- [ ] **A controller light bar still follows the game.** The update now catches the exception that
+      system_server throws when the device has gone, which used to kill the app. A colour that
+      stops changing would mean the update now fails silently. Look for
+      `Failed to update LED for controller` in logcat; it appears at most once per device.
+- [ ] **Unplug a DualSense while a game is changing its light bar.** The stream must carry on.
+- [ ] **Pairing shows the model name on the host.** Pair a box; logcat shows
+      `Pairing as device name: SHIELD_Android_TV` (or the Homatics model, spaces replaced by
+      underscores). Check what the host's list of paired clients actually shows. Some Sunshine
+      versions use the name typed next to the PIN instead, in which case this changes nothing
+      visible. Either way, pairing must still succeed.
+- [ ] Not reproducible on purpose, so not a checklist item: a key or joystick event arriving
+      while `Game` is finishing because of an invalid app ID used to crash the app. It now passes
+      the event to the platform.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
