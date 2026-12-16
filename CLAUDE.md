@@ -40,13 +40,16 @@ because the alternative has cost something here.
 ./gradlew assembleRelease lintRelease # what CI gates on; runs ndk-build for both ABIs, slow
 ```
 
-Toolchain: AGP in `build.gradle`, Gradle in `gradle/wrapper/gradle-wrapper.properties`, the NDK in
-`app/build.gradle`. Versions are not repeated here because Renovate moves them. The JDK version
+Toolchain: AGP and every library in `gradle/libs.versions.toml`, Gradle in
+`gradle/wrapper/gradle-wrapper.properties`, the NDK in `app/build.gradle.kts`. The build scripts are
+Kotlin DSL with a version catalog, as in android-shakeytroll and android-torrtv. Versions are not
+repeated here because Renovate moves them. The JDK version
 and vendor (Temurin) are set once, in `gradle/gradle-daemon-jvm.properties`: Gradle runs its daemon
-on that JDK, both CI jobs read the version for `setup-java`, and `app/build.gradle` takes the
-toolchain and source/target level from it. Change it only with
+on that JDK, both CI jobs read the version for `setup-java`, the root `build.gradle.kts` reads it once,
+and `app/build.gradle.kts` takes the toolchain and source/target level from there, the same pattern
+android-shakeytroll and android-torrtv use. Change it only with
 `./gradlew updateDaemonJvm --jvm-version=<N> --jvm-vendor=adoptium`, and read the toolchain
-comment in `app/build.gradle` before going past 26. None of the Renovate managers enabled here
+comment in `app/build.gradle.kts` before going past 26. None of the Renovate managers enabled here
 reads that file, so a JDK bump is always by hand. The JDK and NDK are downloaded automatically.
 `git submodule update --init --recursive` is required before any native build.
 
@@ -151,8 +154,9 @@ Robolectric:
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
 compares moonlight-core's C glue with the Java `native` declarations, and checks the xow driver's
 `JNI_OnLoad`. Both native libraries are built with `-fvisibility=hidden`, so a JNI function without
-`JNIEXPORT` still builds, then throws `UnsatisfiedLinkError` on its first call. `app/build.gradle` declares both source sets as test
-inputs. Without that, the guards would stay up to date across an XML or C edit and silently not run.
+`JNIEXPORT` still builds, then throws `UnsatisfiedLinkError` on its first call.
+`app/build.gradle.kts` declares both source sets as test inputs. Without that, the guards would stay
+up to date across an XML or C edit and silently not run.
 
 `LimeLog` is backed by `android.util.Log`, so it is **not** safe to call from code under test: JVM
 tests run against a stubbed `android.jar` whose methods throw `RuntimeException` unless
@@ -283,7 +287,7 @@ that is its own commit.
 
 `app/src/main/jni/` is vendored C from submodules — do not modernise or reformat it.
 
-**Deprecation warnings fail the build.** `app/build.gradle` compiles with `-Xlint:deprecation
+**Deprecation warnings fail the build.** `app/build.gradle.kts` compiles with `-Xlint:deprecation
 -Werror`. Without them javac prints only a one-line note, and the build cache hides even that, so
 about 200 had accumulated unseen. When a call you add or touch is deprecated:
 

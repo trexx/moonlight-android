@@ -17,6 +17,21 @@ permissions:
   actions: read
 
 jobs:
+  # Checks gradle/wrapper/gradle-wrapper.jar against Gradle's published checksums, so a tampered
+  # or unknown wrapper jar fails CI rather than running in the other two jobs. Independent of
+  # both and needs no JDK, so it adds nothing to their wall time. android-torrtv and
+  # android-shakeytroll run the same job.
+  wrapper-validation:
+    name: Validate Gradle wrapper
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repo
+        uses: trexx/actions/.github/actions/checkout@main
+
+      - name: Validate Gradle wrapper
+        uses: trexx/actions/.github/actions/gradle-wrapper-validation@main
+
   # Deliberately not a dependency of the build job. Unit tests need no NDK and finish in
   # well under a minute, so they give a fast independent signal, and a red test should not
   # stop a maintainer getting an APK to try on real hardware - which is how most of this
@@ -35,12 +50,12 @@ jobs:
         with:
           submodules: recursive
 
-      # The version is the highest v* tag (app/build.gradle); a one-commit checkout has none.
+      # The version is the highest v* tag (app/build.gradle.kts); a one-commit checkout has none.
       - name: Fetch version tags
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 
       # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
-      # it and app/build.gradle compiles with it. Reading it here keeps CI on the same JDK, so
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
       # Gradle finds a match instead of downloading a second one. Needs the checkout above.
       - name: Set up Android build
         uses: trexx/actions/.github/actions/setup-android@main
@@ -83,7 +98,7 @@ jobs:
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 
       # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
-      # it and app/build.gradle compiles with it. Reading it here keeps CI on the same JDK, so
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
       # Gradle finds a match instead of downloading a second one. Needs the checkout above.
       #
       # ccache: Gradle's build cache cannot hold the ndk-build tasks, so without it all 668 native

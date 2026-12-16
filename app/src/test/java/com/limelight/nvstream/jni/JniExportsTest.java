@@ -35,7 +35,7 @@ import java.util.regex.Pattern;
  *
  * <p>Like {@code SettingsTreeTest}, this reads source files rather than behaviour: the library
  * cannot be loaded on a JVM, so the C and Java sides are parsed as text and compared. The C files
- * are declared as a test input in app/build.gradle so an edit to them reruns this test.
+ * are declared as a test input in app/build.gradle.kts so an edit to them reruns this test.
  */
 class JniExportsTest {
 
