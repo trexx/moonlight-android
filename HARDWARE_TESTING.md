@@ -3230,10 +3230,6 @@ gamepad packet the host accepts.
 - [ ] An Android-enumerated pad touched while the connection spinner is up behaves the same way
       as the USB case, and its battery level reaches the host after the retry.
 
-Not checkable on either box in hand, both of which sit outside API 31-33: the restored Android 12
-guard on `InputDevice.getSensorManager()` and the API 31-33 `hasRgbControl()` override. They are
-upstream's, kept for other Android TV boxes; an Android 12 or 13 box is what would verify them.
-
 ---
 
 ## Hardware still needed
@@ -3273,7 +3269,6 @@ upstream's, kept for other Android TV boxes; an Android 12 or 13 box is what wou
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
-| §40 Android 12/13 guards | Any Android TV box on API 31-33, with a non-PlayStation pad for the LED check and a third-party pad for the sensor one |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
 | §39 wake-up | A host that sleeps, and a way to wake it (Wake-on-LAN from the box, or by hand) |
