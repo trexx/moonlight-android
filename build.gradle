@@ -2,3 +2,24 @@
 plugins {
     id 'com.android.application' version '9.5.3' apply false
 }
+
+// gradle/gradle-daemon-jvm.properties is the one place the JDK version and vendor are set. Gradle
+// runs its daemon on that JDK, CI's setup-java reads the same version, and every module takes its
+// toolchain and source/target level from the two values read here, so the JDK that runs the build,
+// the one CI installs and the bytecode target cannot drift apart. Change it with
+// `./gradlew updateDaemonJvm --jvm-version=<N> --jvm-vendor=adoptium`, which also refreshes the
+// download URLs in that file - and read the toolchain comment in app/build.gradle first.
+//
+// android-shakeytroll and android-torrtv read the file the same way, in their root build files, and
+// apply the values with the same two blocks in each module (compileOptions and java.toolchain).
+def daemonJvm = providers.fileContents(layout.projectDirectory.file('gradle/gradle-daemon-jvm.properties'))
+        .asText.map { text ->
+            def props = new Properties()
+            props.load(new StringReader(text))
+            props
+        }.get()
+ext {
+    javaVersion = daemonJvm.getProperty('toolchainVersion') as int
+    // updateDaemonJvm writes the vendor as the name of a JvmVendorSpec constant (ADOPTIUM, AZUL, ...).
+    javaVendor = JvmVendorSpec."${daemonJvm.getProperty('toolchainVendor')}"
+}

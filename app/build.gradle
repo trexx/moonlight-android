@@ -28,22 +28,10 @@ if (!tagVersion.find()) {
 def versionFromTag = tagVersion.group(1)
 def buildLabel = "${versionFromTag} (${gitOutput('describe', '--always', '--dirty', '--abbrev=7', '--exclude=*')})"
 
-// gradle/gradle-daemon-jvm.properties is the one place the JDK version and vendor are set. Gradle
-// runs its daemon on that JDK, CI's setup-java reads the same version, and the toolchain and source
-// level below take it from there too, so the JDK that runs the build, the one CI installs and the
-// bytecode target cannot drift apart. Change it with
-// `./gradlew updateDaemonJvm --jvm-version=<N> --jvm-vendor=adoptium`, which also refreshes the
-// download URLs in that file - and see the toolchain block below first.
-def daemonJvm = providers.fileContents(
-        rootProject.layout.projectDirectory.file('gradle/gradle-daemon-jvm.properties'))
-        .asText.map { text ->
-            def props = new Properties()
-            props.load(new StringReader(text))
-            props
-        }.get()
-def javaVersion = daemonJvm.getProperty('toolchainVersion') as int
-// updateDaemonJvm writes the vendor as the name of a JvmVendorSpec constant (ADOPTIUM, AZUL, ...).
-def javaVendor = JvmVendorSpec."${daemonJvm.getProperty('toolchainVendor')}"
+// The JDK version and vendor from gradle/gradle-daemon-jvm.properties, read once in the root
+// build.gradle; see the comment there.
+def javaVersion = rootProject.ext.javaVersion as int
+def javaVendor = rootProject.ext.javaVendor
 
 android {
     // Pinned so every build produces identical native binaries; the NDK is not source
