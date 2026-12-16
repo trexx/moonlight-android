@@ -10,8 +10,11 @@ plugins {
 // Build identity. The version is the highest v* tag in the clone - releasing is tagging - and
 // the label under the settings list adds the commit, "-dirty" for uncommitted changes to
 // tracked files (the carried native patches do not count: .gitmodules sets ignore = dirty on
-// that submodule). Read with providers.exec, which is enough while the configuration cache is
-// off; it would go stale if that were turned on - revisit then.
+// that submodule). Read with providers.exec rather than ProcessBuilder or Runtime.exec, so the
+// configuration cache records git's output as a configuration input: Gradle re-runs these git
+// commands on every build and only reuses the cached configuration when their output is unchanged.
+// A new tag, a new commit or a dirty tree therefore reconfigures and relabels the build rather
+// than leaving a stale label in the APK. Any other way of running git here would break that.
 def gitOutput = { String... args ->
     providers.exec {
         workingDir = rootProject.projectDir
