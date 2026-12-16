@@ -16,15 +16,9 @@ import android.preference.ListPreference;
 import android.preference.Preference;
 import android.preference.PreferenceFragment;
 import android.preference.PreferenceGroup;
-import android.preference.PreferenceManager;
 import android.preference.PreferenceScreen;
-import android.util.DisplayMetrics;
 import android.util.Range;
 import android.view.Display;
-import android.view.DisplayCutout;
-import android.view.LayoutInflater;
-import android.view.View;
-import android.view.ViewGroup;
 import android.widget.TextView;
 
 import com.limelight.LimeLog;
@@ -32,6 +26,7 @@ import com.limelight.R;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.HdrSupport;
 import com.limelight.utils.UiHelper;
 
 import java.util.Arrays;
@@ -52,7 +47,16 @@ import java.util.Arrays;
  *
  * <p>Some changes require rebuilding a screen, which is why the fragment is recreated rather than
  * updated in place after those.
+ *
+ * <p>Deprecation warnings are suppressed for the whole class, nested fragment included, because
+ * nearly every line touches {@code android.preference} (deprecated in API 29) or
+ * {@code android.app.Fragment} (API 28). Both are still in the platform at API 37 and are what
+ * this screen is built on by choice: the AndroidX preference library would add a dependency, a
+ * second fragment stack and its own theming for no change a user could see on either box. Move off
+ * them only if a platform release actually removes them. Anything deprecated here that is not
+ * part of those two families should be fixed rather than left under this annotation.
  */
+@SuppressWarnings("deprecation")
 public class StreamSettings extends Activity {
     private int previousDisplayPixelCount;
 
@@ -195,7 +199,9 @@ public class StreamSettings extends Activity {
      * <p>The manifest sets {@code enableOnBackInvokedCallback="false"} for this activity so this
      * one path serves both supported boxes. The predictive-back callback that would otherwise be
      * needed exists only from API 33, and the Shield is API 30, so honouring it would mean two
-     * behaviours to keep in step for no gain on a box driven by a remote's Back button.
+     * behaviours to keep in step for no gain on a box driven by a remote's Back button. That is
+     * also why this method's deprecation (API 33) is left to the class-level suppression rather
+     * than acted on; it is the one exception to that annotation's preference-and-fragment scope.
      */
     @Override
     public void onBackPressed() {
@@ -229,12 +235,6 @@ public class StreamSettings extends Activity {
                 return SettingsScreen.ROOT;
             }
             return SettingsScreen.valueOf(args.getString(SCREEN_ARG, SettingsScreen.ROOT.name()));
-        }
-
-        private void setValue(String preferenceKey, String value) {
-            ListPreference pref = (ListPreference) findPreference(preferenceKey);
-
-            pref.setValue(value);
         }
 
         /**
@@ -276,17 +276,10 @@ public class StreamSettings extends Activity {
             pref.setEntryValues(newValues);
         }
 
-        private void addNativeResolutionEntry(int nativeWidth, int nativeHeight, boolean insetsRemoved, boolean portrait) {
+        private void addNativeResolutionEntry(int nativeWidth, int nativeHeight, boolean portrait) {
             ListPreference pref = (ListPreference) findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING);
 
-            String newName;
-
-            if (insetsRemoved) {
-                newName = getResources().getString(R.string.resolution_prefix_native_fullscreen);
-            }
-            else {
-                newName = getResources().getString(R.string.resolution_prefix_native);
-            }
+            String newName = getResources().getString(R.string.resolution_prefix_native);
 
             if (PreferenceConfiguration.isSquarishScreen(nativeWidth, nativeHeight)) {
                 if (portrait) {
@@ -315,11 +308,11 @@ public class StreamSettings extends Activity {
             appendPreferenceEntry(pref, newName, newValue);
         }
 
-        private void addNativeResolutionEntries(int nativeWidth, int nativeHeight, boolean insetsRemoved) {
+        private void addNativeResolutionEntries(int nativeWidth, int nativeHeight) {
             if (PreferenceConfiguration.isSquarishScreen(nativeWidth, nativeHeight)) {
-                addNativeResolutionEntry(nativeHeight, nativeWidth, insetsRemoved, true);
+                addNativeResolutionEntry(nativeHeight, nativeWidth, true);
             }
-            addNativeResolutionEntry(nativeWidth, nativeHeight, insetsRemoved, false);
+            addNativeResolutionEntry(nativeWidth, nativeHeight, false);
         }
 
         private void addNativeFrameRateEntry(float framerate) {
@@ -346,7 +339,12 @@ public class StreamSettings extends Activity {
             nativeFramerateShown = true;
         }
 
-        private void removeValue(String preferenceKey, String value, Runnable onMatched) {
+        /**
+         * Drops {@code value} from a list preference the device cannot honour. If it was the
+         * selected value, {@code fallback} is selected instead and the bitrate is recomputed for
+         * it, so the stored bitrate never belongs to a mode the list no longer offers.
+         */
+        private void removeValue(String preferenceKey, String value, String fallback) {
             int matchingCount = 0;
 
             ListPreference pref = (ListPreference) findPreference(preferenceKey);
@@ -374,7 +372,8 @@ public class StreamSettings extends Activity {
             }
 
             if (pref.getValue().equalsIgnoreCase(value)) {
-                onMatched.run();
+                pref.setValue(fallback);
+                resetBitrateToDefault(PreferenceConfiguration.sharedPreferences(getActivity()), null, null);
             }
 
             // Update the preference with the new list
@@ -394,13 +393,6 @@ public class StreamSettings extends Activity {
                     .putInt(PreferenceConfiguration.BITRATE_PREF_STRING,
                             PreferenceConfiguration.getDefaultBitrate(res, fps))
                     .apply();
-        }
-
-        @Override
-        public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
-            View view = super.onCreateView(inflater, container, savedInstanceState);
-            UiHelper.applyStatusBarPadding(view);
-            return view;
         }
 
         /**
@@ -497,27 +489,6 @@ public class StreamSettings extends Activity {
             // Hide non-supported resolution/FPS combinations
             int maxSupportedResW = 0;
 
-            // Add a native resolution with any insets included for users that don't want content
-            // behind the notch of their display
-            boolean hasInsets = false;
-            DisplayCutout cutout = display.getCutout();
-
-            if (cutout != null) {
-                int widthInsets = cutout.getSafeInsetLeft() + cutout.getSafeInsetRight();
-                int heightInsets = cutout.getSafeInsetBottom() + cutout.getSafeInsetTop();
-
-                if (widthInsets != 0 || heightInsets != 0) {
-                    DisplayMetrics metrics = new DisplayMetrics();
-                    display.getRealMetrics(metrics);
-
-                    int width = Math.max(metrics.widthPixels - widthInsets, metrics.heightPixels - heightInsets);
-                    int height = Math.min(metrics.widthPixels - widthInsets, metrics.heightPixels - heightInsets);
-
-                    addNativeResolutionEntries(width, height, false);
-                    hasInsets = true;
-                }
-            }
-
             // Always allow resolutions that are smaller or equal to the active
             // display resolution because decoders can report total non-sense to us.
             // For example, a p201 device reports:
@@ -533,11 +504,11 @@ public class StreamSettings extends Activity {
                 int width = Math.max(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
                 int height = Math.min(candidate.getPhysicalWidth(), candidate.getPhysicalHeight());
 
-                // Some TVs report strange values here, so let's avoid native resolutions on a TV
-                // unless they report greater than 4K resolutions.
-                if (!getActivity().getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEVISION) ||
-                        (width > 3840 || height > 2160)) {
-                    addNativeResolutionEntries(width, height, hasInsets);
+                // Some TVs report strange values here, so native resolutions are offered only
+                // above 4K. Both supported boxes are TVs, so this is the only case: the phone branch
+                // (offer every mode) went with the deprecated FEATURE_TELEVISION check.
+                if (width > 3840 || height > 2160) {
+                    addNativeResolutionEntries(width, height);
                 }
 
                 if ((width >= 3840 || height >= 2160) && maxSupportedResW < 3840) {
@@ -605,36 +576,15 @@ public class StreamSettings extends Activity {
             if (maxSupportedResW != 0) {
                 if (maxSupportedResW < 3840) {
                     // 4K is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_4K, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_4K, PreferenceConfiguration.RES_1440P);
                 }
                 if (maxSupportedResW < 2560) {
                     // 1440p is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1440P, PreferenceConfiguration.RES_1080P);
                 }
                 if (maxSupportedResW < 1920) {
                     // 1080p is unsupported
-                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P, new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_720P);
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    removeValue(PreferenceConfiguration.RESOLUTION_PREF_STRING, PreferenceConfiguration.RES_1080P, PreferenceConfiguration.RES_720P);
                 }
                 // Never remove 720p
             }
@@ -642,25 +592,12 @@ public class StreamSettings extends Activity {
             if (!PreferenceConfiguration.readPreferences(this.getActivity()).unlockFps) {
                 // We give some extra room in case the FPS is rounded down
                 if (maxSupportedFps < 118) {
-                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "120", new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.FPS_PREF_STRING, "90");
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    // 120 FPS is unsupported
+                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "120", "90");
                 }
                 if (maxSupportedFps < 88) {
-                    // 1080p is unsupported
-                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "90", new Runnable() {
-                        @Override
-                        public void run() {
-                            SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                            setValue(PreferenceConfiguration.FPS_PREF_STRING, "60");
-                            resetBitrateToDefault(prefs, null, null);
-                        }
-                    });
+                    // 90 FPS is unsupported
+                    removeValue(PreferenceConfiguration.FPS_PREF_STRING, "90", "60");
                 }
                 // Never remove 30 FPS or 60 FPS
             }
@@ -668,103 +605,77 @@ public class StreamSettings extends Activity {
 
             // Android L introduces the drop duplicate behavior of releaseOutputBuffer()
             // that the unlock FPS option relies on to not massively increase latency.
-            findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    // HACK: We need to let the preference change succeed before reinitializing to ensure
-                    // it's reflected in the new layout.
-                    final Handler h = new Handler(Looper.getMainLooper());
-                    h.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            // Ensure the activity is still open when this timeout expires
-                            StreamSettings settingsActivity = (StreamSettings) SettingsFragment.this.getActivity();
-                            if (settingsActivity != null) {
-                                // Rebuild this screen over itself rather than the whole tree: the
-                                // frame rate list is all the setting changes, and it is here.
-                                settingsActivity.showScreen(SettingsScreen.VIDEO, false);
-                            }
-                        }
-                    }, 500);
+            findPreference(PreferenceConfiguration.UNLOCK_FPS_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                // HACK: We need to let the preference change succeed before reinitializing to ensure
+                // it's reflected in the new layout.
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    // Ensure the activity is still open when this timeout expires
+                    if (getActivity() instanceof StreamSettings settingsActivity) {
+                        // Rebuild this screen over itself rather than the whole tree: the
+                        // frame rate list is all the setting changes, and it is here.
+                        settingsActivity.showScreen(SettingsScreen.VIDEO, false);
+                    }
+                }, 500);
 
-                    // Allow the original preference change to take place
-                    return true;
-                }
+                // Allow the original preference change to take place
+                return true;
             });
 
-            {
-                Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
-
-                // We must now ensure our display is compatible with HDR10
-                boolean foundHdr10 = false;
-                for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                    if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                        foundHdr10 = true;
-                        break;
-                    }
-                }
-
-                if (!foundHdr10) {
-                    LimeLog.info("Excluding HDR toggle based on display capabilities");
-                    removePreference("checkbox_enable_hdr");
-                }
+            // Offer the HDR toggle only where the stream could honour it
+            if (!HdrSupport.displaySupportsHdr10(display)) {
+                LimeLog.info("Excluding HDR toggle based on display capabilities");
+                removePreference("checkbox_enable_hdr");
             }
 
             // Add a listener to the FPS and resolution preference
             // so the bitrate can be auto-adjusted
-            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                    String valueStr = (String) newValue;
+            findPreference(PreferenceConfiguration.RESOLUTION_PREF_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(getActivity());
+                String valueStr = (String) newValue;
 
-                    // Detect if this value is the native resolution option
-                    CharSequence[] values = ((ListPreference)preference).getEntryValues();
-                    boolean isNativeRes = true;
-                    for (int i = 0; i < values.length; i++) {
-                        // Look for a match prior to the start of the native resolution entries
-                        if (valueStr.equals(values[i].toString()) && i < nativeResolutionStartIndex) {
-                            isNativeRes = false;
-                            break;
-                        }
+                // Detect if this value is the native resolution option
+                CharSequence[] values = ((ListPreference)preference).getEntryValues();
+                boolean isNativeRes = true;
+                for (int i = 0; i < values.length; i++) {
+                    // Look for a match prior to the start of the native resolution entries
+                    if (valueStr.equals(values[i].toString()) && i < nativeResolutionStartIndex) {
+                        isNativeRes = false;
+                        break;
                     }
-
-                    // If this is native resolution, show the warning dialog
-                    if (isNativeRes) {
-                        Dialog.displayDialog(getActivity(),
-                                getResources().getString(R.string.title_native_res_dialog),
-                                getResources().getString(R.string.text_native_res_dialog),
-                                false);
-                    }
-
-                    // Write the new bitrate value
-                    resetBitrateToDefault(prefs, valueStr, null);
-
-                    // Allow the original preference change to take place
-                    return true;
                 }
+
+                // If this is native resolution, show the warning dialog
+                if (isNativeRes) {
+                    Dialog.displayDialog(getActivity(),
+                            getResources().getString(R.string.title_native_res_dialog),
+                            getResources().getString(R.string.text_native_res_dialog),
+                            false);
+                }
+
+                // Write the new bitrate value
+                resetBitrateToDefault(prefs, valueStr, null);
+
+                // Allow the original preference change to take place
+                return true;
             });
-            findPreference(PreferenceConfiguration.FPS_PREF_STRING).setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
-                @Override
-                public boolean onPreferenceChange(Preference preference, Object newValue) {
-                    SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(SettingsFragment.this.getActivity());
-                    String valueStr = (String) newValue;
+            findPreference(PreferenceConfiguration.FPS_PREF_STRING).setOnPreferenceChangeListener((preference, newValue) -> {
+                SharedPreferences prefs = PreferenceConfiguration.sharedPreferences(getActivity());
+                String valueStr = (String) newValue;
 
-                    // If this is native frame rate, show the warning dialog
-                    CharSequence[] values = ((ListPreference)preference).getEntryValues();
-                    if (nativeFramerateShown && values[values.length - 1].toString().equals(newValue.toString())) {
-                        Dialog.displayDialog(getActivity(),
-                                getResources().getString(R.string.title_native_fps_dialog),
-                                getResources().getString(R.string.text_native_res_dialog),
-                                false);
-                    }
-
-                    // Write the new bitrate value
-                    resetBitrateToDefault(prefs, null, valueStr);
-
-                    // Allow the original preference change to take place
-                    return true;
+                // If this is native frame rate, show the warning dialog
+                CharSequence[] values = ((ListPreference)preference).getEntryValues();
+                if (nativeFramerateShown && values[values.length - 1].toString().equals(newValue.toString())) {
+                    Dialog.displayDialog(getActivity(),
+                            getResources().getString(R.string.title_native_fps_dialog),
+                            getResources().getString(R.string.text_native_res_dialog),
+                            false);
                 }
+
+                // Write the new bitrate value
+                resetBitrateToDefault(prefs, null, valueStr);
+
+                // Allow the original preference change to take place
+                return true;
             });
         }
     }

@@ -32,7 +32,10 @@ clean copy. Differences from the baseline commit:
   loads an external firmware file instead; `Mt76::loadFirmware()` here keeps the
   `firmwarePath` parameter for signature compatibility but ignores it and uses the
   embedded `FW_ACC_00U` array.
-* **Added** `Android.mk` for ndk-build.
+* **Added** `Android.mk` for ndk-build. It exports only `JNI_OnLoad` (hidden visibility, with
+  `--exclude-libs,ALL` for the static libc++, libc++abi and libusb), and links libusb statically
+  rather than against `libusb1.0.so`; `../Android.mk` builds libusb from upstream's own
+  `libusb.mk` as a static library.
 * **Changed** how the JNI entry points are bound. `xow_driver_jni.cpp` now exports only
   `JNI_OnLoad` and binds the twenty entry points with `RegisterNatives`, instead of exporting
   twenty `Java_com_limelight_binding_input_driver_*` symbols whose names encoded the consumer's

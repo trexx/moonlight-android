@@ -147,10 +147,16 @@ Robolectric:
 - `GameMenuLayout`, `BrowseMenuLayout` — the menus' state and row lists, split from the Activities
   that display them.
 - `ControllerLedColor` — was already pure.
+- `LaunchRetry` — the app launch stage's retry loop, split from `NvConnection`, which needs a host;
+  it reports through an interface and `NvConnection` logs.
 
-`SettingsTreeTest` is the one test with no class behind it: it parses `res/xml` from the source
-tree to guard the settings tree's shape. `app/build.gradle.kts` therefore declares that directory as a
-test input, or the guard would stay up to date across a preference XML edit and silently not run.
+`SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
+source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
+compares moonlight-core's C glue with the Java `native` declarations, and checks the xow driver's
+`JNI_OnLoad`. Both native libraries are built with `-fvisibility=hidden`, so a JNI function without
+`JNIEXPORT` still builds, then throws `UnsatisfiedLinkError` on its first call.
+`app/build.gradle.kts` declares both source sets as test inputs. Without that, the guards would stay
+up to date across an XML or C edit and silently not run.
 
 `LimeLog` is backed by `android.util.Log`, so it is **not** safe to call from code under test: JVM
 tests run against a stubbed `android.jar` whose methods throw `RuntimeException` unless
@@ -237,7 +243,7 @@ The Shield TV sitting at API 30 is why `minSdk` is 30, and it means **an API-gat
 reaches only one of the two devices**. State which when you add one: `PerformanceHintManager`
 (API 31) is the existing example — it helps the Homatics and does nothing on the Shield.
 
-- `minSdk 30`, `compileSdk 37`, `targetSdk 34`.
+- `minSdk 30`, `compileSdk 37.2` (`compileSdk = 37` plus `compileSdkMinor = 2`), `targetSdk 34`.
 - `targetSdk` is **deliberately** behind `compileSdk`: API 35 force-enables edge-to-edge and
   changes insets handling, which collides with `Game`'s immersive-mode code for no benefit to a
   fullscreen streaming client. Do not "fix" this.
@@ -254,16 +260,17 @@ how regressions get reintroduced.
 
 ## Modernisation
 
-Source and target level are **Java 25**. Of the modern constructs, three are in use: `var`
-(`UsbDriverService`, `XboxWirelessDongle`), records (`GameMenu.MenuOption`,
-`ComputerDetails.AddressTuple`) and switch expressions (`BrowseState`). Pattern-matching
-`instanceof` and text blocks appear nowhere yet. Nothing is known to be broken; they simply have
-not been reached for.
+Source and target level are **Java 25**. In use so far: `var` (`UsbDriverService`,
+`XboxWirelessDongle`), records (`TextKeyPlanner`, `BrowseMenuLayout`, `GameMenu.MenuOption`,
+`ComputerDetails.AddressTuple` and others), switch expressions (`BrowseState`, `KeyboardTranslator`,
+`PreferenceConfiguration` and others), pattern-matching `instanceof` (`UsbDriverService`, `NvHTTP`,
+`CachedAppAssetLoader`) and one sealed interface (`TextKeyPlanner.Step`). Text blocks appear
+nowhere yet. Nothing is known to be broken.
 
-That means the first use of one is also its first test of the toolchain. Build and run the tests
-before leaning on it widely. Records rely on D8 desugaring below API 33 and now ship in a release
-build, so that path is exercised — but neither record is on a per-frame path, and nothing has
-verified their behaviour on the Shield at API 30 beyond the app running.
+A construct's first use is also its first test of the toolchain, so build and run the tests
+before relying on one widely. Records rely on D8 desugaring below API 33 and ship in a release
+build, so that path is exercised. No record is on a per-frame path, and nothing has verified their
+behaviour on the Shield at API 30 beyond the app running.
 
 Most of this codebase is inherited from upstream Moonlight and written in a much older style.
 Modernise what you touch, where it makes the code clearer:
@@ -280,6 +287,26 @@ that is its own commit.
 
 `app/src/main/jni/` is vendored C from submodules — do not modernise or reformat it.
 
+**Deprecation warnings fail the build.** `app/build.gradle.kts` compiles with `-Xlint:deprecation
+-Werror`. Without them javac prints only a one-line note, and the build cache hides even that, so
+about 200 had accumulated unseen. When a call you add or touch is deprecated:
+
+- If the replacement exists at API 30, use it.
+- If it guards behaviour only a phone can reach (display cutouts, navigation bars, Battery
+  Saver refresh caps), delete it. Both boxes are televisions.
+- If the replacement is newer than API 30, or behaves differently in a way neither box has been
+  checked for, keep the old call. Put it in the smallest method that covers it, annotate that
+  method with `@SuppressWarnings("deprecation")`, and say in its comment why and what would let
+  it go. `HdrSupport` and `UiHelper.layOutUnderSystemBars()` are the pattern. Do not fork the code
+  by API level only to silence a warning: the Shield needs the old call anyway, and two paths
+  double the hardware checks.
+
+Do not suppress deprecation for a whole class. The exceptions are `StreamSettings` and
+`SeekBarPreference`, which are built on `android.preference` and `android.app.Fragment` by choice.
+Both are deprecated but still in the platform at API 37. The AndroidX preference library was
+considered and declined: it adds a dependency and a second fragment stack, and no user on either
+box would see a difference. Revisit that only if a platform release removes them.
+
 ---
 
 ## Dependencies
@@ -287,5 +314,15 @@ that is its own commit.
 Renovate manages `gradle`, `gradle-wrapper` and `github-actions` updates and opens its own PRs. Do
 not hand-bump routinely — let Renovate propose it so CI validates the change in isolation. Major
 version bumps of the test framework or build plugins in particular belong in their own PR.
+
+It also proposes the three native submodules (`git-submodules`), but never automerges them, which
+`.github/renovate.json` enforces over the shared preset's digest and minor automerge. A green
+build says only that the patches still apply and the code compiles; the per-packet receive path
+and the crypto need the hardware checks in `HARDWARE_TESTING.md`, and a `moonlight-common-c` bump
+needs the same upstream review as any other. libusb and Mbed TLS follow release tags, which
+Renovate reads from the `branch` line in `.gitmodules`: keep that line equal to the checked-out
+tag when moving either by hand. Mbed TLS is held to the 3.6 LTS line.
+
+The JDK, NDK and `compileSdk` have no Renovate datasource and are bumped by hand.
 
 Do bump by hand when a version is blocking work, and say why in the commit.

@@ -36,10 +36,16 @@ val javaVendor = rootProject.extra["javaVendor"] as JvmVendorSpec
 
 android {
     // Pinned so every build produces identical native binaries; the NDK is not source
-    // compatible across major versions.
-    ndkVersion = "29.0.14206865"
+    // compatible across major versions. Renovate does not read this line, so it is bumped by
+    // hand. Keep it on a version the GitHub runner image ships, or every CI build downloads
+    // the NDK first.
+    ndkVersion = "30.0.16248370"
 
+    // Android 17 QPR2 (platform 37.2): the newest stable SDK. It changes only which APIs and
+    // lint checks the compiler sees; runtime behaviour follows targetSdk below. Like the NDK,
+    // Renovate does not move it, and the GitHub runner image ships this platform.
     compileSdk = 37
+    compileSdkMinor = 2
 
     namespace = "com.limelight"
 
@@ -202,12 +208,35 @@ java {
     }
 }
 
+// Deprecation warnings fail the build. javac only prints a one-line "uses or overrides a
+// deprecated API" note without -Xlint:deprecation, and the build cache replays a cached compile
+// without printing even that, so new deprecated calls went unseen until 200 had built up. A
+// deprecation that cannot be acted on for one of the two boxes (the Shield is API 30, so a
+// replacement added in 31-33 does not reach it) goes in a small @SuppressWarnings helper with the
+// reason, as HdrSupport and UiHelper.layOutUnderSystemBars() do; android.preference and
+// android.app.Fragment are suppressed class-wide in the settings screen by choice (StreamSettings).
+// -Werror applies to every warning javac emits by default, not only deprecation, which is
+// intended: there are none today and a new one should be looked at, not scrolled past.
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.addAll(listOf("-Xlint:deprecation", "-Werror"))
+}
+
 // SettingsTreeTest reads res/xml straight from the source tree, which Gradle cannot infer. Without
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.
+//
+// JniExportsTest does the same with moonlight-core's JNI glue and the xow driver's JNI_OnLoad. The
+// Java side needs no entry: its native declarations compile into the classes already on the test
+// classpath.
 tasks.withType<Test>().configureEach {
     inputs.dir("src/main/res/xml")
         .withPropertyName("preferenceXml")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(
+        fileTree("src/main/jni/moonlight-core") { include("*.c") },
+        "src/main/jni/xow_driver/xow_driver_jni.cpp",
+    )
+        .withPropertyName("jniGlue")
         .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

@@ -757,8 +757,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             context.vibratorManager = dev.getVibratorManager();
             context.quadVibrators = false;
         }
-        else if (dev.getVibrator().hasVibrator()) {
-            context.vibrator = dev.getVibrator();
+        else {
+            Vibrator vibrator = inputDeviceVibrator(dev);
+            if (vibrator.hasVibrator()) {
+                context.vibrator = vibrator;
+            }
         }
 
         // On Android 12, we can try to use the InputDevice's sensors. This may not work if the
@@ -2094,7 +2097,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 AudioAttributes audioAttributes = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
                         .build();
-                vibrator.vibrate(effect, audioAttributes);
+                vibrateBelowApi33(vibrator, effect, audioAttributes);
             }
             return;
         }
@@ -2114,8 +2117,44 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             AudioAttributes audioAttributes = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .build();
-            vibrator.vibrate(new long[]{0, onTime, offTime}, 0, audioAttributes);
+            vibrateBelowApi33(vibrator, new long[]{0, onTime, offTime}, 0, audioAttributes);
         }
+    }
+
+    /**
+     * {@code InputDevice.getVibrator()}: every motor of the device as one {@code Vibrator}.
+     *
+     * <p>Deprecated in API 31 for {@code getVibratorManager()}, which the Shield (API 30) does not
+     * have. The Homatics reaches this too, for a pad whose motors are not amplitude-controlled;
+     * whether {@code getVibratorManager().getDefaultVibrator()} drives the same motors the same way
+     * has not been checked on the box, and rumble feel is not something to change blind.
+     */
+    @SuppressWarnings("deprecation")
+    private static Vibrator inputDeviceVibrator(InputDevice dev) {
+        return dev.getVibrator();
+    }
+
+    /**
+     * The one-shot rumble path below API 33, which is the Shield. The {@code VibrationAttributes}
+     * overload that replaces it is API 33, so this {@code AudioAttributes} one, deprecated in 33,
+     * is the only way to tag the vibration as game audio on API 30.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, VibrationEffect effect,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(effect, attributes);
+    }
+
+    /**
+     * The repeating PWM pattern below API 33. This overload has been deprecated since API 26, and
+     * the framework turns it into a waveform effect itself, with its own error handling around the
+     * conversion. It is kept rather than rewritten so the Shield's rumble path stays exactly what
+     * it was.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, long[] pattern, int repeat,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(pattern, repeat, attributes);
     }
 
     /**
@@ -3195,38 +3234,57 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
          * different set of lights, and opening a session for one that no longer has an
          * RGB-controllable light is what took the app down. Building the request first means the
          * session is only opened once there is something to put in it.
+         *
+         * <p>Re-enumerating narrows that race; it does not close it. The device can still go away
+         * between the enumeration and the request, and every call here is a binder transaction that
+         * system_server answers with a RuntimeException when it does. This runs on a Looper thread
+         * of our own, where an uncaught exception kills the process, so a light bar - which is
+         * cosmetic - could end the stream. Failures are therefore swallowed (upstream 51fc9c2b).
+         * Only the first one per device is logged: a game fading the light bar sends updates
+         * faster than a person can read, and a dead session fails every one of them.
          */
         public final Runnable setLedStateRunnable = new Runnable() {
             @TargetApi(31)
             @Override
             public void run() {
-                LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
+                try {
+                    LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
 
-                // Set the RGB value for each RGB-controllable LED on the device
-                boolean hasRgbLight = false;
-                LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
-                for (Light light : inputDevice.getLightsManager().getLights()) {
-                    if (light.hasRgbControl()) {
-                        lightsRequestBuilder.addLight(light, lightState);
-                        hasRgbLight = true;
+                    // Set the RGB value for each RGB-controllable LED on the device
+                    boolean hasRgbLight = false;
+                    LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
+                    for (Light light : inputDevice.getLightsManager().getLights()) {
+                        if (light.hasRgbControl()) {
+                            lightsRequestBuilder.addLight(light, lightState);
+                            hasRgbLight = true;
+                        }
+                    }
+
+                    if (!hasRgbLight) {
+                        return;
+                    }
+
+                    // Create a new light session if one doesn't already exist
+                    if (lightsSession == null) {
+                        // Logged once per device rather than per colour change, so the log says whether
+                        // the path is live on a box without spamming it while a game fades the light bar.
+                        LimeLog.info("Opening LightsSession for controller: " + name);
+                        lightsSession = inputDevice.getLightsManager().openSession();
+                    }
+
+                    lightsSession.requestLights(lightsRequestBuilder.build());
+                } catch (RuntimeException e) {
+                    if (!ledFailureLogged) {
+                        ledFailureLogged = true;
+                        LimeLog.warning("Failed to update LED for controller " + name + ": " + e);
                     }
                 }
-
-                if (!hasRgbLight) {
-                    return;
-                }
-
-                // Create a new light session if one doesn't already exist
-                if (lightsSession == null) {
-                    // Logged once per device rather than per colour change, so the log says whether
-                    // the path is live on a box without spamming it while a game fades the light bar.
-                    LimeLog.info("Opening LightsSession for controller: " + name);
-                    lightsSession = inputDevice.getLightsManager().openSession();
-                }
-
-                lightsSession.requestLights(lightsRequestBuilder.build());
             }
         };
+
+        // Whether setLedStateRunnable has already logged a failure for this device. Only touched
+        // from the background thread that runs it, so it needs no synchronisation.
+        private boolean ledFailureLogged;
 
         @Override
         public void destroy() {

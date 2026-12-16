@@ -219,7 +219,6 @@
     <string name="summary_checkbox_enforce_display_mode">Always switch the display mode to match the stream, instead of only requesting a frame rate. Enable this if your display stays at the wrong refresh rate while streaming.</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="resolution_prefix_native">Native</string>
-    <string name="resolution_prefix_native_fullscreen">Native Full-Screen</string>
     <string name="resolution_prefix_native_landscape">(Landscape)</string>
     <string name="resolution_prefix_native_portrait">(Portrait)</string>
     <string name="fps_suffix_fps">FPS</string>

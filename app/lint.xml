@@ -36,6 +36,14 @@
     <issue id="OldTargetApi" severity="ignore" />
 
     <!--
+      Both ABIs are ARM because both supported boxes are (see app/build.gradle.kts and
+      CLAUDE.md), and there is no ChromeOS or x86 consumer. Lint only began reporting this when the
+      build moved to Kotlin DSL: it recognises `ndk.abiFilters += listOf(...)` but never parsed the
+      Groovy `ndk.abiFilters 'a', 'b'` form, so the finding is new to the tooling, not to the app.
+    -->
+    <issue id="ChromeOsAbiSupport" severity="ignore" />
+
+    <!--
       "AV1" is the codec name, not a typo for "AV!".
     -->
     <issue id="Typos">
