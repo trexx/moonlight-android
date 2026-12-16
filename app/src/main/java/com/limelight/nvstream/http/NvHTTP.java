@@ -25,6 +25,8 @@ import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.LinkedList;
 import java.util.ListIterator;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Stack;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -314,19 +316,19 @@ public class NvHTTP {
     }
 
     /**
-     * Integer.parseInt() for a mandatory host field, failing as a malformed response does.
+     * Reads a mandatory numeric host field, failing as a malformed response does.
      *
      * <p>A bare NumberFormatException is unchecked and escapes the XmlPullParserException handling
      * every caller already has for garbage XML, so a non-numeric field crashed instead of failing
-     * the poll.
+     * the poll. HostXmlNumbers parses without throwing, and the exception is raised here.
      */
     private static int getXmlInt(String str, String tagname) throws XmlPullParserException, IOException {
         String value = getXmlString(str, tagname, true);
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
+        OptionalInt parsed = HostXmlNumbers.parseInt(value);
+        if (parsed.isEmpty()) {
             throw new XmlPullParserException("Malformed "+tagname+" in host response: "+value);
         }
+        return parsed.getAsInt();
     }
     
     /**
@@ -334,20 +336,16 @@ public class NvHTTP {
      * @throws XmlPullParserException if the status code is missing or not a number
      */
     private static void verifyResponseStatus(XmlPullParser xpp) throws HostHttpResponseException, XmlPullParserException {
-        // We use Long.parseLong() because in rare cases GFE can send back a status code of
-        // 0xFFFFFFFF, which will cause Integer.parseInt() to throw a NumberFormatException due
-        // to exceeding Integer.MAX_VALUE. We'll get the desired error code of -1 by just casting
-        // the resulting long into an int.
+        // HostXmlNumbers maps GFE's 0xFFFFFFFF to -1. A <root> with no status_code used to give
+        // parseLong(null), whose unchecked exception went past every IOException and
+        // XmlPullParserException handler and crashed the poller, so anything on the LAN answering
+        // on the host's port could take the app down.
         String statusCodeStr = xpp.getAttributeValue(XmlPullParser.NO_NAMESPACE, "status_code");
-        int statusCode;
-        try {
-            statusCode = (int)Long.parseLong(statusCodeStr);
-        } catch (NumberFormatException e) {
-            // A <root> with no status_code gave parseLong(null). The unchecked exception went
-            // past every IOException/XmlPullParserException handler and crashed the poller, so
-            // anything on the LAN answering on the host's port could take the app down.
+        OptionalInt parsedStatusCode = HostXmlNumbers.parseStatusCode(statusCodeStr);
+        if (parsedStatusCode.isEmpty()) {
             throw new XmlPullParserException("Malformed status_code in host response: "+statusCodeStr);
         }
+        int statusCode = parsedStatusCode.getAsInt();
         if (statusCode != 200) {
             String statusMsg = xpp.getAttributeValue(XmlPullParser.NO_NAMESPACE, "status_message");
             if (statusCode == -1 && "Invalid".equals(statusMsg)) {
@@ -604,12 +602,12 @@ public class NvHTTP {
         if (str == null) {
             return 0;
         }
-        try {
-            return Long.parseLong(str);
-        } catch (NumberFormatException e) {
-            // Unchecked, so it would escape the caller's handling for bad XML; see getXmlInt()
+        // A non-numeric value fails as bad XML would; see getXmlInt()
+        OptionalLong parsed = HostXmlNumbers.parseLong(str);
+        if (parsed.isEmpty()) {
             throw new XmlPullParserException("Malformed ServerCodecModeSupport in host response: "+str);
         }
+        return parsed.getAsLong();
     }
     
     /** @return the GeForce Experience version, or empty on hosts that are not GFE */

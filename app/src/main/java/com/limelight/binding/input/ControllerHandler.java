@@ -624,16 +624,17 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * gamepad packet cannot reach Sunshine first and lock in the default type.
      */
     private void reportControllerArrival(GenericControllerContext context) {
-        boolean wasPending = context.arrivalPending;
-        context.arrivalPending = !context.sendControllerArrival();
+        ArrivalRetry.Outcome outcome =
+                ArrivalRetry.outcome(context.arrivalPending, context.sendControllerArrival());
+        context.arrivalPending = outcome.pending;
 
-        // Logged on the transitions only: a pending arrival is retried on every report, ~120 Hz
-        // for a Pro Controller, so a line per attempt would flood logcat until the stream is up.
-        if (context.arrivalPending && !wasPending) {
-            LimeLog.info("Controller "+context.controllerNumber+" arrival deferred until the host can take it");
-        }
-        else if (!context.arrivalPending && wasPending) {
-            LimeLog.info("Controller "+context.controllerNumber+" arrival sent after retry");
+        // ArrivalRetry only asks for a line on the two transitions: a pending arrival is retried
+        // on every report, ~120 Hz for a Pro Controller, so a line per attempt would flood logcat
+        // until the stream is up.
+        if (outcome.shouldLog) {
+            LimeLog.info("Controller "+context.controllerNumber+(outcome.pending
+                    ? " arrival deferred until the host can take it"
+                    : " arrival sent after retry"));
         }
     }
 

@@ -3210,14 +3210,15 @@ Each retry is logged as `Launch attempt N of 5 failed, retrying: …`, and the f
 
 ## 40. Controller arrival before the stream is up
 
-Built and unit-tested only; not yet run on either box. A controller is assigned a number on its
-first input, and the USB driver service starts from `Game.onCreate()` — so a Pro Controller that
-is already plugged in, reporting ~120 times a second, used to send its arrival while the input
-stream did not exist yet. `LiSendControllerArrivalEvent()` returned -2, nothing retried it, and
-the host made a default pad for the whole session. That would explain §2's gyro items never being
-ticked: the host never learned the pad had a gyro. Found independently by two forks (Axixi2233,
-moonlight-vplus); the fix retries from the input path so the arrival still precedes the first
-gamepad packet the host accepts.
+Not yet run on either box. `ArrivalRetryTest` covers the decision: retried until the host takes it,
+logged once on deferral and once on success. Whether the host then builds the right pad is what
+needs a box. A controller is assigned a number on its first input, and the USB driver service starts
+from `Game.onCreate()` — so a Pro Controller that is already plugged in, reporting ~120 times a
+second, used to send its arrival while the input stream did not exist yet.
+`LiSendControllerArrivalEvent()` returned -2, nothing retried it, and the host made a default pad
+for the whole session. That would explain §2's gyro items never being ticked: the host never learned
+the pad had a gyro. Found independently by two forks (Axixi2233, moonlight-vplus); the fix retries
+from the input path so the arrival still precedes the first gamepad packet the host accepts.
 
 - [ ] `adb shell setprop persist.log.tag '""'` first on the Homatics; restore it afterwards.
 - [ ] **Pro Controller plugged in before launching the stream:** logcat shows
