@@ -18,7 +18,7 @@ LOCAL_SRC_FILES := \
 # LIBUSB_ROOT_ABS is the libusb submodule's root, set by its libusb.mk, so <libusb/libusb.h>
 # resolves. libusb is linked statically; ../Android.mk explains how and why.
 LOCAL_C_INCLUDES := $(LOCAL_PATH) $(LIBUSB_ROOT_ABS)
-LOCAL_STATIC_LIBRARIES += libusb1.0
+LOCAL_STATIC_LIBRARIES += usb-1.0
 LOCAL_LDLIBS    := -llog
 
 # Export JNI_OnLoad and nothing else. It is the only symbol Java needs: it binds the twenty entry
