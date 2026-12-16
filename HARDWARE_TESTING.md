@@ -2844,7 +2844,7 @@ themselves, and a wrong thread hop fails silently, so these need looking at rath
 
 ---
 
-## 34. moonlight-common-c `bf0fe07`
+## 34. moonlight-common-c `bf0fe07`, then `10f876b`
 
 84 upstream commits past `41cedb8`, with enet `dc2b340` and nanors `5438d0e`. Builds for both ABIs
 with no compiler warnings and passes the unit tests; not yet run on either box. Patches 0004 and
@@ -2907,6 +2907,27 @@ and usually has no waiter. Video does not use these queues, because both boxes u
 
 - [ ] **Input feel is unchanged**, with a 1000 Hz mouse and two pads at once. There is no
       instrument for input latency here; this is a feel check, and nothing is expected to change.
+
+### Follow-up: `10f876b`
+
+Two more upstream commits, taken before any of the above had run on a box, so the checks above
+cover both pins at once. 0002 applies unchanged, since neither touches a file it patches, and the
+JNI layer needs nothing.
+
+- **`b6ad5ec`** drops two casts in `sendInputPacket()`, which runs once per input packet. The
+  function already returns `int`, and the old code cast it to `ssize_t` and back, so no behaviour
+  changes. The compiler may drop one sign extension on arm64.
+- **`10f876b`** range-checks the three Sunshine SDP attributes read once at RTSP setup: the feature
+  flags and the encryption flags the host supports and requests. A value that does not parse or
+  does not fit in 32 bits used to become whatever `strtoul()` made of it, and on `armeabi-v7a`,
+  where `long` is 32-bit, an oversized value saturated to `0xFFFFFFFF`, turning every flag on. It
+  now counts as absent, and the caller's fallback of 0 applies. A well-formed Sunshine response
+  parses exactly as before on both ABIs.
+
+There is no separate box check. Sunshine sends these attributes as plain decimal, which parses
+exactly as before, so §34's stream-start check covers both commits. common-c logs nothing about
+the negotiated encryption, so a host sending a malformed value would show no symptom here beyond
+its video and audio arriving unencrypted.
 
 ---
 

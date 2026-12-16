@@ -163,7 +163,7 @@ under [`patches/`](patches) and applied to the submodule's working tree before `
 [`scripts/apply-native-patches.py`](scripts/apply-native-patches.py), which runs from
 `preBuild` (hence Python). The submodule pointer never moves, so the parent repo still shows
 exactly which upstream commit is built against. Currently carried against `moonlight-common-c`
-(pinned at `bf0fe07`):
+(pinned at `10f876b`):
 
 * Decrypt-failure counters ([`0002`](patches/moonlight-common-c/0002-count-decrypt-failures.patch))
 
