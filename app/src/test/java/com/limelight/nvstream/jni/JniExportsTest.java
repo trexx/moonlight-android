@@ -12,14 +12,17 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Guards the JNI boundary of {@code libmoonlight-core.so}.
+ * Guards the JNI boundaries of {@code libmoonlight-core.so} and {@code libxow-driver.so}.
  *
  * <p>moonlight-core is compiled with {@code -fvisibility=hidden} (see its Android.mk), so a C
  * function is reachable from Java only if it is declared {@code JNIEXPORT}. Neither the compiler
@@ -30,8 +33,13 @@ import java.util.regex.Pattern;
  * either.
  *
  * <p>{@code libxow-driver.so} is built the same way and has one export, {@code JNI_OnLoad}, which
- * binds its natives through {@code RegisterNatives}; that binding is checked by the JVM at load
- * time, so only the export itself needs guarding here.
+ * binds its natives through {@code RegisterNatives} from three {@code JNINativeMethod} tables.
+ * Those tables fail in two ways that only a device would otherwise show. A table entry whose name
+ * or signature no longer matches its Java declaration makes {@code RegisterNatives} refuse the
+ * whole load, so the adapter and every cabled GIP pad stop working, not just that one method. A
+ * Java {@code native} with no entry in its table loads fine and throws
+ * {@link UnsatisfiedLinkError} on its first call, which for the audio and LED entry points is
+ * mid-stream. Both are checked here, as are the export and the binding of every table.
  *
  * <p>Like {@code SettingsTreeTest}, this reads source files rather than behaviour: the library
  * cannot be loaded on a JVM, so the C and Java sides are parsed as text and compared. The C files
@@ -65,6 +73,31 @@ class JniExportsTest {
     // aaudio_renderer.c writes it.
     private static final Pattern C_JNI_EXPORTED = Pattern.compile(
             "JNIEXPORT\\s+\\w+\\s+JNICALL\\s+(Java_\\w+)\\s*\\(");
+
+    /** The package the xow driver's Java side lives in, as a source path. */
+    private static final String XOW_PACKAGE = "com/limelight/binding/input/driver";
+
+    // A Java native declaration with its return type, name and parameter list, for building the
+    // descriptor RegisterNatives compares against. Same anchoring as JAVA_NATIVE.
+    private static final Pattern JAVA_NATIVE_SIGNATURE = Pattern.compile(
+            "(?m)^\\s*(?:(?:public|private|protected|static|final|synchronized)\\s+)*"
+                    + "native\\s+([\\w\\[\\]<>.]+)\\s+(\\w+)\\s*\\(([^)]*)\\)");
+
+    // In xow_driver_jni.cpp: `constexpr const char *DONGLE_CLASS = "com/.../XboxWirelessDongle";`
+    private static final Pattern XOW_CLASS_CONSTANT = Pattern.compile(
+            "const\\s+char\\s*\\*\\s*(\\w+_CLASS)\\s*=\\s*\"([\\w/]+)\"\\s*;");
+
+    // `const JNINativeMethod NAME[] = { ... };`, capturing the name and the body
+    private static final Pattern XOW_TABLE = Pattern.compile(
+            "JNINativeMethod\\s+(\\w+)\\s*\\[\\s*]\\s*=\\s*\\{(.*?)}\\s*;", Pattern.DOTALL);
+
+    // `{"setLedNative", "(JII)Z", (void *) setLedNative},`: the name and the descriptor
+    private static final Pattern XOW_TABLE_ENTRY = Pattern.compile(
+            "\\{\\s*\"(\\w+)\"\\s*,\\s*\"([^\"]+)\"\\s*,");
+
+    // `bind(env, CONTROLLER_CLASS, CONTROLLER_METHODS, ...)`: which table goes to which class
+    private static final Pattern XOW_BIND = Pattern.compile(
+            "\\bbind\\s*\\(\\s*env\\s*,\\s*(\\w+_CLASS)\\s*,\\s*(\\w+)\\s*,");
 
     @Test
     void everyJniFunctionIsExported() throws IOException {
@@ -121,6 +154,63 @@ class JniExportsTest {
     }
 
     @Test
+    void xowDriverBindsEveryDriverClassWithNatives() throws IOException {
+        // A class whose natives sit in a table that JNI_OnLoad never passes to bind() loads
+        // without complaint and fails on its first native call. Every driver class that declares
+        // a native must therefore be one JNI_OnLoad binds.
+        Set<String> bound = xowBindings().keySet();
+        assertFalse(bound.isEmpty(), "no bind() calls parsed from xow_driver_jni.cpp");
+
+        Set<String> declaring = new TreeSet<>();
+        File[] files = new File(javaDir(), XOW_PACKAGE)
+                .listFiles((dir, name) -> name.endsWith(".java"));
+        assertTrue(files != null && files.length > 0, "no Java files in " + XOW_PACKAGE);
+        for (File file : files) {
+            if (!javaNatives(stripComments(read(file))).isEmpty()) {
+                String name = file.getName();
+                declaring.add(XOW_PACKAGE + "/"
+                        + name.substring(0, name.length() - ".java".length()));
+            }
+        }
+
+        assertEquals(declaring, new TreeSet<>(bound),
+                "driver classes declaring natives must be exactly the classes JNI_OnLoad binds");
+    }
+
+    @Test
+    void xowDriverTablesMatchTheJavaDeclarations() throws IOException {
+        // Compared as name -> descriptor maps, so one assertion per class covers all three ways a
+        // table drifts: a Java native with no entry (UnsatisfiedLinkError on first call), an entry
+        // with no Java native, and a descriptor that no longer matches (both of which make
+        // RegisterNatives refuse the whole library load).
+        Map<String, Map<String, String>> bindings = xowBindings();
+        for (Map.Entry<String, Map<String, String>> binding : bindings.entrySet()) {
+            String javaClass = binding.getKey();
+            Map<String, String> declared = javaNatives(
+                    stripComments(read(new File(javaDir(), javaClass + ".java"))));
+            assertEquals(new TreeMap<>(declared), new TreeMap<>(binding.getValue()),
+                    "xow_driver_jni.cpp's table for " + javaClass
+                            + " does not match its native declarations (name -> descriptor)");
+        }
+    }
+
+    @Test
+    void descriptorsFollowTheJniSpecification() {
+        // Pin the type mapping the comparison above relies on, using entries the driver has.
+        assertEquals("(JII)Z", javaNatives(
+                "native boolean setLedNative(long handle, int pattern, int brightness);")
+                .get("setLedNative"));
+        assertEquals("(J[SI)V", javaNatives(
+                "native void queueAudioNative(long handle, short[] samples, int count);")
+                .get("queueAudioNative"));
+        assertEquals("(JLjava/lang/String;)Z", javaNatives(
+                "private native boolean startDriver(long handle, String fwPath);")
+                .get("startDriver"));
+        assertEquals("(J)[I", javaNatives("native int[] audioStatsNative(long handle);")
+                .get("audioStatsNative"));
+    }
+
+    @Test
     void manglingMatchesTheJniSpecification() {
         // Underscores in a class or method name are escaped as _1 by the JNI short-name rules.
         // No current native method has one, so pin the rule here rather than trusting it blind.
@@ -151,6 +241,102 @@ class JniExportsTest {
             }
         }
         return symbols;
+    }
+
+    /**
+     * The xow driver's registrations, read from xow_driver_jni.cpp: for each class JNI_OnLoad
+     * binds, the method name to descriptor map of the table bound to it. Follows the file's own
+     * indirection - the class constant, the table, and the bind() call pairing them - so a table
+     * bound to the wrong class is compared against that class and fails.
+     */
+    private static Map<String, Map<String, String>> xowBindings() throws IOException {
+        String source = stripComments(read(new File(locate("src/main/jni/xow_driver"),
+                "xow_driver_jni.cpp")));
+
+        Map<String, String> classes = new LinkedHashMap<>();
+        Matcher constant = XOW_CLASS_CONSTANT.matcher(source);
+        while (constant.find()) {
+            classes.put(constant.group(1), constant.group(2));
+        }
+
+        Map<String, Map<String, String>> tables = new LinkedHashMap<>();
+        Matcher table = XOW_TABLE.matcher(source);
+        while (table.find()) {
+            Map<String, String> entries = new LinkedHashMap<>();
+            Matcher entry = XOW_TABLE_ENTRY.matcher(table.group(2));
+            while (entry.find()) {
+                assertTrue(entries.put(entry.group(1), entry.group(2)) == null,
+                        "duplicate entry " + entry.group(1) + " in " + table.group(1));
+            }
+            assertFalse(entries.isEmpty(), "no entries parsed from " + table.group(1));
+            tables.put(table.group(1), entries);
+        }
+
+        Map<String, Map<String, String>> bindings = new LinkedHashMap<>();
+        Matcher bind = XOW_BIND.matcher(source);
+        while (bind.find()) {
+            String javaClass = classes.get(bind.group(1));
+            Map<String, String> entries = tables.get(bind.group(2));
+            assertTrue(javaClass != null, "bind() names unknown class constant " + bind.group(1));
+            assertTrue(entries != null, "bind() names unknown table " + bind.group(2));
+            assertTrue(bindings.put(javaClass, entries) == null, javaClass + " is bound twice");
+        }
+
+        // A table nothing binds is dead, and almost certainly a bind() call that was lost
+        Set<String> unbound = new TreeSet<>(tables.keySet());
+        Matcher bound = XOW_BIND.matcher(source);
+        while (bound.find()) {
+            unbound.remove(bound.group(2));
+        }
+        assertTrue(unbound.isEmpty(), "JNINativeMethod tables JNI_OnLoad never binds: " + unbound);
+
+        return bindings;
+    }
+
+    /** A Java source's native methods, as name to JNI descriptor. Overloads fail the test. */
+    static Map<String, String> javaNatives(String source) {
+        Map<String, String> natives = new LinkedHashMap<>();
+        Matcher matcher = JAVA_NATIVE_SIGNATURE.matcher(source);
+        while (matcher.find()) {
+            StringBuilder descriptor = new StringBuilder("(");
+            String parameters = matcher.group(3).trim();
+            if (!parameters.isEmpty()) {
+                for (String parameter : parameters.split(",")) {
+                    // "final short[] samples" -> "short[]": the type is the second-last token
+                    String[] tokens = parameter.trim().split("\\s+");
+                    descriptor.append(descriptorOf(tokens[tokens.length - 2]));
+                }
+            }
+            descriptor.append(')').append(descriptorOf(matcher.group(1)));
+
+            assertTrue(natives.put(matcher.group(2), descriptor.toString()) == null,
+                    "overloaded native method " + matcher.group(2) + "; extend this test");
+        }
+        return natives;
+    }
+
+    /**
+     * The JNI type descriptor for a Java type as written in source. Only the types the driver's
+     * natives use, and String; anything else fails rather than guessing, since a guess that
+     * happened to match would hide the very mismatch this test exists for.
+     */
+    private static String descriptorOf(String type) {
+        if (type.endsWith("[]")) {
+            return "[" + descriptorOf(type.substring(0, type.length() - 2));
+        }
+        return switch (type) {
+            case "void" -> "V";
+            case "boolean" -> "Z";
+            case "byte" -> "B";
+            case "char" -> "C";
+            case "short" -> "S";
+            case "int" -> "I";
+            case "long" -> "J";
+            case "float" -> "F";
+            case "double" -> "D";
+            case "String" -> "Ljava/lang/String;";
+            default -> fail("no descriptor mapping for Java type " + type + "; extend this test");
+        };
     }
 
     private static Set<String> cExportedSymbols() throws IOException {

@@ -225,9 +225,9 @@ tasks.withType<JavaCompile>().configureEach {
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.
 //
-// JniExportsTest does the same with moonlight-core's JNI glue and the xow driver's JNI_OnLoad. The
-// Java side needs no entry: its native declarations compile into the classes already on the test
-// classpath.
+// JniExportsTest does the same with moonlight-core's JNI glue and the xow driver's JNI_OnLoad and
+// registration tables. The Java side needs no entry: its native declarations compile into the
+// classes already on the test classpath.
 tasks.withType<Test>().configureEach {
     inputs.dir("src/main/res/xml")
         .withPropertyName("preferenceXml")
