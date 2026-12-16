@@ -17,6 +17,21 @@ permissions:
   actions: read
 
 jobs:
+  # Checks gradle/wrapper/gradle-wrapper.jar against Gradle's published checksums, so a tampered
+  # or unknown wrapper jar fails CI rather than running in the other two jobs. Independent of
+  # both and needs no JDK, so it adds nothing to their wall time. android-torrtv and
+  # android-shakeytroll run the same job.
+  wrapper-validation:
+    name: Validate Gradle wrapper
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repo
+        uses: trexx/actions/.github/actions/checkout@main
+
+      - name: Validate Gradle wrapper
+        uses: trexx/actions/.github/actions/gradle-wrapper-validation@main
+
   # Deliberately not a dependency of the build job. Unit tests need no NDK and finish in
   # well under a minute, so they give a fast independent signal, and a red test should not
   # stop a maintainer getting an APK to try on real hardware - which is how most of this
