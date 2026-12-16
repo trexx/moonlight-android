@@ -1,16 +1,14 @@
 # Moonlight for Android — trexx fork
 
-A fork of [Moonlight for Android](https://github.com/moonlight-stream/moonlight-android), the
+Sunshine client for Android TV. A fork of [Moonlight for Android](https://github.com/moonlight-stream/moonlight-android), the
 open-source client for [Sunshine](https://github.com/LizardByte/Sunshine) and NVIDIA GameStream,
 cut down for Android TV boxes and tuned for latency. It runs on any device with **Android 11
 (API 30)** or newer and an **ARM CPU** (`arm64-v8a` or `armeabi-v7a`; there is no x86 build),
 targets Sunshine hosts, and is English-only.
 
-It is not published to any store. Build it from source (below) or take the signed APK from a
-[Build workflow](.github/workflows/build.yml) run. Upstream's own releases are on
-[moonlight-stream.org](https://moonlight-stream.org), with a [Discord](https://moonlight-stream.org/discord).
+## Overview
 
-## Screenshots
+### Screenshots
 
 <table>
   <tr>
@@ -41,9 +39,9 @@ It is not published to any store. Build it from source (below) or take the signe
 
 Taken on an Android TV box streaming Steam from Sunshine.
 
-## What this fork changes
+### What this fork changes
 
-### Controllers
+#### Controllers
 
 * **Xbox Wireless Adapter, natively.** The USB dongle is driven by a GIP driver derived from
   [medusalix/xow](https://github.com/medusalix/xow) (`d335d602`, see
@@ -62,7 +60,7 @@ Taken on an Android TV box streaming Steam from Sunshine.
   scheduled CI job), Xbox Series init over USB, 8BitDo Xbox-mode pads, PowerA Pro (Switch)
   matched by name, Steam controllers reported as their own type.
 
-### Streaming and latency
+#### Streaming and latency
 
 * Picture data is written straight into the decoder's input buffer; the min-latency pacer
   stamps frames with SurfaceFlinger's own clock, so stale frames are dropped instead of
@@ -80,7 +78,7 @@ Taken on an Android TV box streaming Steam from Sunshine.
 * Launches retry, pairing is cancellable, and a malformed app list or a broken `GameManager`
   no longer crashes the app.
 
-### Audio
+#### Audio
 
 * **Low-latency AAudio output** (opt-in) for boxes that refuse AudioTrack's fast path — a
   lock-free ring buffer feeding the realtime callback, surround masks passed straight through,
@@ -89,7 +87,7 @@ Taken on an Android TV box streaming Steam from Sunshine.
   and a dead one no longer look the same.
 * libopus 1.6.1.
 
-### UI
+#### UI
 
 * **Browse screen rebuilt** on the platform framework: a rail (Add PC, Settings), a host band
   and one fixed-size app grid, with d-pad focus rings and TV overscan in the layout.
@@ -104,7 +102,7 @@ Taken on an Android TV box streaming Steam from Sunshine.
 * **The on-screen keyboard types keystrokes**, so games see them, with a preview strip that
   echoes the line being typed and host-side text reconciled against what the IME has.
 
-### Diagnostics
+#### Diagnostics
 
 * The overlay reports FEC recovery, decrypt failures (only when non-zero), the worst frame of
   the window and host processing latency, and plots FPS in/out and network latency against
@@ -113,22 +111,26 @@ Taken on an Android TV box streaming Steam from Sunshine.
   video path; both are compiled out of release.
 * Every stream ends with a summary in the log, not just the ones that crash.
 
-### Under the hood
+#### Under the hood
 
-* **Mbed TLS 3.6.7** on its PSA API replaces OpenSSL 1.1.1 for stream crypto, built from a
+* **Mbed TLS 3.6.8** on its PSA API replaces OpenSSL 1.1.1 for stream crypto, built from a
   submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is compiled in for both
   ABIs, including the ARMv8 extensions in the 32-bit build. Native library: 2.2 MB →
   ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
-* Toolchain, kept current by Renovate:
-  * AGP 9.4.0, Gradle 9.6.1, Java 26, NDK r29
-  * compileSdk 37, minSdk 30, targetSdk 34
-  * OkHttp 5.5.0, BouncyCastle 1.86, libusb 1.0.30
+* Both native libraries export only their JNI entry points, so the linker drops whatever the app
+  never calls, without patching any vendored source. That takes about 10% off
+  `libmoonlight-core.so` and about 45% off the Xbox driver, which now has libusb linked in
+  rather than shipped as a third library. Calls inside each library skip the PLT.
+* Toolchain, kept current by Renovate except for the JDK, NDK and compileSdk, which are bumped by hand:
+  * AGP 9.5.3, Gradle 9.9.4, Java 25, NDK r30
+  * compileSdk 37.2, minSdk 30, targetSdk 34
+  * OkHttp 5.5.1, BouncyCastle 1.87, libusb 1.0.30
 * Raising minSdk to 30 removed 111 OS-version checks and the rooted build flavour; the branch is
   roughly 48,000 lines lighter than upstream.
 * A JVM unit test suite (`./gradlew testDebugUnitTest`) with coverage, run by CI alongside the
-  build; CI also reports APK size and DEX method count against master.
+  build; CI also reports APK size and DEX method count against main.
 
-### Removed
+#### Removed
 
 Each of these was deleted rather than carried:
 
@@ -146,28 +148,51 @@ Each of these was deleted rather than carried:
 * The network connection test
 * The "small box art" and "Soft keyboard text input" settings
 
-## Building
+## Usage
 
-* Install Android Studio, a JDK 17 or later to run Gradle, and Python 3.
+### Installing
+
+It is not published to any store. Build it from source (below) or take the signed APK from a
+[Build workflow](.github/workflows/build.yml) run. Upstream's own releases are on
+[moonlight-stream.org](https://moonlight-stream.org), with a [Discord](https://moonlight-stream.org/discord).
+
+Each [Build workflow](.github/workflows/build.yml) run uploads the signed release APK as the
+`moonlight-android.apk` artifact and a signed debug APK as `moonlight-android-debug.apk`. Both are
+signed with the same key, so CI builds install over one another without an uninstall (which
+would lose host pairing). The debug build's application ID has a `.debug` suffix, so it installs
+alongside the release one.
+
+## Development
+
+### Building
+
+* Install Android Studio, a JDK 17 or later to start `./gradlew`, and Python 3.
 * `git submodule update --init --recursive`
 * `git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'` — `versionName` comes from the
   highest `v*` tag, and a clone without one fails to configure.
-* `./gradlew assembleRelease` (or Android Studio). The JDK 26 toolchain that compiles Java and
-  the pinned NDK are downloaded automatically.
+* `./gradlew assembleRelease` (or Android Studio). The pinned NDK is downloaded automatically,
+  and so is the JDK named in `gradle/gradle-daemon-jvm.properties` if it is not installed. That
+  one JDK, Temurin at that version, runs the Gradle daemon, is what CI installs, and is the Java
+  source and bytecode level; change it with
+  `./gradlew updateDaemonJvm --jvm-version=<N> --jvm-vendor=adoptium`.
 
 **Carried patches.** Upstream fixes this fork needs but that have not merged are kept as diffs
 under [`patches/`](patches) and applied to the submodule's working tree before `ndk-build` by
 [`scripts/apply-native-patches.py`](scripts/apply-native-patches.py), which runs from
 `preBuild` (hence Python). The submodule pointer never moves, so the parent repo still shows
 exactly which upstream commit is built against. Currently carried against `moonlight-common-c`
-(pinned at `62e0663`):
+(pinned at `10f876b`):
 
 * Decrypt-failure counters ([`0002`](patches/moonlight-common-c/0002-count-decrypt-failures.patch))
-* Atomics for `ConnectionInterrupted` and the blocking queue's size
-  ([`0004`](patches/moonlight-common-c/0004-atomic-connection-interrupted.patch))
-* The intra-refresh capability ([`0005`](patches/moonlight-common-c/0005-intra-refresh-capability.patch))
 
-## Testing
+Patches are dropped once upstream covers them: the atomics patch (0004) went when upstream adopted
+C11 atomics, and the intra-refresh patch (0005) when upstream merged the same change as `0d92c94`.
+
+**Submodule updates.** Renovate proposes new `moonlight-common-c` commits and new libusb and
+Mbed TLS (3.6 LTS) release tags as pull requests, and never merges them on its own: CI shows the
+patches still apply and the code builds, not that streaming still behaves.
+
+### Testing
 
 `./gradlew testDebugUnitTest` runs the JVM tests on any machine, without a device or the NDK.
 Everything that touches input, audio or the decoder needs real hardware and a real host;
@@ -175,7 +200,31 @@ Everything that touches input, audio or the decoder needs real hardware and a re
 what, and what is still outstanding. [`CLAUDE.md`](CLAUDE.md) holds the engineering rules —
 which paths are hot, what may not be allocated on them, and how to instrument a change.
 
-## Credits
+### CI
+
+* [`build.yml`](.github/workflows/build.yml) runs on pull requests, pushes to `main` and on
+  demand. One job runs the unit tests with JaCoCo coverage; the other builds the release and
+  debug APKs, runs `lintRelease` and `lintDebug`, measures APK size and DEX method count (compared
+  against the latest `main` run on pull requests), then signs and uploads both APKs.
+* [`check-sdl-controller-db.yml`](.github/workflows/check-sdl-controller-db.yml) runs every three
+  months (or on demand) and compares the vendored SDL controller database against SDL upstream.
+
+## Releases
+
+Releasing is tagging: `versionName` comes from the highest `v*` tag (see `app/build.gradle`), and
+`versionCode` is set by hand in `app/build.gradle`. There is no separate release workflow; the
+signed APKs come from Build workflow runs.
+
+### Signing
+
+The Build workflow zipaligns and signs both APKs with the keystore stored in the `KEYSTORE`
+repository secret (alias `androiddebugkey`); the build job fails if the secret is missing.
+
+## License
+
+GNU General Public License v3 — see [`LICENSE.txt`](LICENSE.txt).
+
+### Credits
 
 Moonlight is the work of [Cameron Gutman](https://github.com/cgutman),
 [Diego Waxemberg](https://github.com/dwaxemberg), [Aaron Neyer](https://github.com/Aaronneyer)
@@ -200,7 +249,7 @@ Backported from upstream Moonlight:
 * [moonlight-android#1516](https://github.com/moonlight-stream/moonlight-android/pull/1516) — Update UI helper to not fail on Meta Quest devices
 * [moonlight-android#1565](https://github.com/moonlight-stream/moonlight-android/pull/1565) — Disable HEVC RFI on unconfirmed Amlogic decoders
 * [moonlight-android#1582](https://github.com/moonlight-stream/moonlight-android/pull/1582) — Fix missing shift modifier for plus key
-* [moonlight-common-c#97](https://github.com/moonlight-stream/moonlight-common-c/pull/97) — Intra refresh support
+* [moonlight-common-c#97](https://github.com/moonlight-stream/moonlight-common-c/pull/97) — Intra refresh support (since merged upstream)
 * [moonlight-common-c#147](https://github.com/moonlight-stream/moonlight-common-c/pull/147) — Request an IDR frame when the FEC queue reports a loss without RFI
 
 From ClassicOldSong's Artemis fork:

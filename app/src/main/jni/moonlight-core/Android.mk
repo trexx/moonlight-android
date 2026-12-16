@@ -50,6 +50,22 @@ include $(BUILD_STATIC_LIBRARY)
 include $(CLEAR_VARS)
 LOCAL_MODULE    := moonlight-core
 
+# moonlight-common-c sources are listed by hand rather than globbed, because three of them are
+# deliberately left out:
+#   Pairing.c          - host pairing in C (upstream 81cdfa0). Its crypto is implemented only for
+#                        OpenSSL; under USE_MBEDTLS every pairing primitive in PlatformCrypto.c is a
+#                        stub returning failure, so it could not work here. Pairing stays in Java.
+#                        Nothing else in the library references it.
+#   SimpleStun.c       - STUN, which this fork removed along with remote-network discovery.
+#   RecorderCallbacks.c - a debugging aid for recording streams, unused by any client.
+#   enet/win32.c       - ENet's Windows backend. Its whole body is under #if defined(_WIN32), so it
+#                        compiled to an empty object; listing it only cost a compiler invocation.
+# ConnectionTester.c stays even though LiTestClientConnectivity is never called: the three port-flag
+# helpers Java uses to explain a failed connection (getPortFlagsFromStage and friends in simplejni.c)
+# live in the same file. The unused function is dropped at link time instead - see the visibility
+# comment below.
+# VideoFormats.c is required: since upstream b4ee1ce the SDP and RTSP code negotiate the codec
+# through it, and leaving it out is a link error rather than a missing feature.
 LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/src/ByteBuffer.c \
                    moonlight-common-c/src/Connection.c \
@@ -68,6 +84,7 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/src/RtspParser.c \
                    moonlight-common-c/src/SdpGenerator.c \
                    moonlight-common-c/src/VideoDepacketizer.c \
+                   moonlight-common-c/src/VideoFormats.c \
                    moonlight-common-c/src/VideoStream.c \
                    moonlight-common-c/nanors/rs.c \
                    moonlight-common-c/nanors/deps/obl/oblas_common.c \
@@ -80,7 +97,6 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/enet/peer.c \
                    moonlight-common-c/enet/protocol.c \
                    moonlight-common-c/enet/unix.c \
-                   moonlight-common-c/enet/win32.c \
                    simplejni.c \
                    callbacks.c \
                    minisdl.c \
@@ -94,6 +110,41 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/moonlight-common-c/enet/include \
                     $(LOCAL_PATH)/moonlight-common-c/src \
 
 LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DLC_ANDROID -DHAVE_CLOCK_GETTIME=1 -DUSE_MBEDTLS
+
+# Export the JNI entry points and nothing else. Without this every global function and variable in
+# the module landed in the dynamic symbol table - 357 besides the JNI functions as of common-c
+# 10f876b, nearly all of them common-c, enet and nanors, the rest the glue's own Bridge* and SDL_*
+# helpers - and an exported symbol is a GC root, so release builds' --gc-sections (the NDK adds
+# it whenever APP_OPTIM is release, alongside -ffunction-sections) could drop none of them. Hidden,
+# the linker removes whatever the 33 JNI functions cannot reach: LiTestClientConnectivity, the
+# pairing and key-generation stubs in PlatformCrypto.c (PltGenerateRsaPrivateKey, PltSignData and
+# the rest, whose only caller was Pairing.c), LiPollNextVideoFrame, and input senders Java has no
+# binding for, such as LiSendPenEvent. Measured on the stripped release library: 460,344 to
+# 408,304 bytes on arm64-v8a, 344,124 to 308,424 on armeabi-v7a, and the dynamic symbol table
+# down from 390 entries to the 33 JNI functions.
+#
+# Safe because every JNI function is declared JNIEXPORT, which the NDK's jni.h defines as
+# visibility("default"), and nothing else loads this library: there is no JNI_OnLoad and no
+# RegisterNatives, Java resolves the Java_* names directly, and no other module dlsym()s into it.
+# A new native method that omits JNIEXPORT fails at its first call with UnsatisfiedLinkError, which
+# is loud, not silent.
+#
+# What this cannot remove is code that is dead only at runtime. common-c's decoder thread (used when
+# a decoder lacks CAPABILITY_DIRECT_SUBMIT) is started from a branch of a function the stream does
+# call, and MediaCodecDecoderRenderer decides direct submit per decoder at runtime, so the thread
+# and the LiWaitForNextVideoFrame / LiCompleteVideoFrame pair it drives all stay. Removing them
+# would mean patching common-c's source, which this file avoids.
+#
+# ndk-build does not track compiler flags, so after changing this line locally an incremental build
+# relinks the old objects and appears to do nothing. Delete app/build/intermediates/cxx first. CI
+# always builds from clean.
+#
+# Latency: calls between common-c functions no longer go through the PLT, because a hidden symbol
+# cannot be interposed and the compiler emits a direct branch. That covers the per-packet receive
+# path (RtpvAddPacket, the depacketizer and the Plt* lock wrappers): after this change the PLT holds
+# only libc, liblog and AAudio imports. It is a few instructions per call and was not measured on a
+# box; it can only make those paths shorter.
+LOCAL_CFLAGS += -fvisibility=hidden
 
 LOCAL_LDLIBS := -llog -laaudio
 

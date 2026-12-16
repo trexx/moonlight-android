@@ -1,5 +1,6 @@
 package com.limelight.nvstream.http;
 
+import android.os.Build;
 
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -778,14 +779,27 @@ public class NvHTTP {
         }
     }
 
+    // Resolved on the first pairing request rather than at construction: NvHTTP is built for every
+    // poll of every host, and only a pairing ever needs the name. A pairing uses one instance for
+    // all of its steps, so the log line below appears once per pairing attempt.
+    private String pairingDeviceName;
+
+    private String getPairingDeviceName() {
+        if (pairingDeviceName == null) {
+            pairingDeviceName = PairingDeviceName.from(Build.MODEL);
+            LimeLog.info("Pairing as device name: " + pairingDeviceName);
+        }
+        return pairingDeviceName;
+    }
+
     String executePairingCommand(String additionalArguments, boolean enableReadTimeout) throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(enableReadTimeout ? httpClientLongConnectTimeout : httpClientLongConnectNoReadTimeout,
-                baseUrlHttp, "pair", "devicename=roth&updateState=1&" + additionalArguments);
+                baseUrlHttp, "pair", "devicename=" + getPairingDeviceName() + "&updateState=1&" + additionalArguments);
     }
 
     String executePairingChallenge() throws HostHttpResponseException, IOException {
         return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true),
-                "pair", "devicename=roth&updateState=1&phrase=pairchallenge");
+                "pair", "devicename=" + getPairingDeviceName() + "&updateState=1&phrase=pairchallenge");
     }
 
     /** Asks the host to forget this client. */

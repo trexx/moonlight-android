@@ -58,10 +58,6 @@ public class NvConnection {
     private ConnectionContext context;
     private static Semaphore connectionAllowed = new Semaphore(1);
 
-    // Retry budget for the app launch stage. See the loop in start().
-    private static final int LAUNCH_ATTEMPTS = 5;
-    private static final int LAUNCH_RETRY_DELAY_MS = 2000;
-
     private final boolean isMonkey;
     private final Context appContext;
 
@@ -221,9 +217,12 @@ public class NvConnection {
      * it is resumed, a different running app has to be quit first, and only then can a new one be
      * launched.
      *
-     * @return true if the app is running and the stream may begin
+     * <p>Each failure is classed for {@link LaunchRetry}: definitive where the host gave a
+     * specific reason, retryable where it only said no, which a host still starting up can do.
+     *
+     * @return null if the app is running and the stream may begin, else why not
      */
-    private boolean startApp() throws XmlPullParserException, IOException
+    private LaunchRetry.Failure startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
 
@@ -231,16 +230,14 @@ public class NvConnection {
         
         context.serverAppVersion = h.getServerVersion(serverInfo);
         if (context.serverAppVersion == null) {
-            context.connListener.displayMessage("Server version malformed");
-            return false;
+            return LaunchRetry.Failure.definitive("Server version malformed");
         }
 
         // May be missing on some hosts
         context.serverGfeVersion = h.getGfeVersion(serverInfo);
                 
         if (h.getPairState(serverInfo) != PairingManager.PairState.PAIRED) {
-            context.connListener.displayMessage("Device not paired with computer");
-            return false;
+            return LaunchRetry.Failure.definitive("Device not paired with computer");
         }
 
         context.serverCodecModeSupport = (int)h.getServerCodecModeSupport(serverInfo);
@@ -258,8 +255,7 @@ public class NvConnection {
         // Check for a supported stream resolution
         if ((context.streamConfig.getWidth() > 4096 || context.streamConfig.getHeight() > 4096) &&
                 (context.streamConfig.getSupportedVideoFormats() & ~MoonBridge.VIDEO_FORMAT_MASK_H264) == 0) {
-            context.connListener.displayMessage("Your streaming device must support HEVC or AV1 to stream at resolutions above 4K.");
-            return false;
+            return LaunchRetry.Failure.definitive("Your streaming device must support HEVC or AV1 to stream at resolutions above 4K.");
         }
         else {
             // Take what the client wanted
@@ -290,8 +286,7 @@ public class NvConnection {
             LimeLog.info("Using deprecated app lookup method - Please specify an app ID in your StreamConfiguration instead");
             app = h.getAppByName(context.streamConfig.getApp().getAppName());
             if (app == null) {
-                context.connListener.displayMessage("The app " + context.streamConfig.getApp().getAppName() + " is not in the host's app list");
-                return false;
+                return LaunchRetry.Failure.definitive("The app " + context.streamConfig.getApp().getAppName() + " is not in the host's app list");
             }
         }
         
@@ -300,8 +295,7 @@ public class NvConnection {
             try {
                 if (h.getCurrentGame(serverInfo) == app.getAppId()) {
                     if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
-                        context.connListener.displayMessage("Failed to resume existing session");
-                        return false;
+                        return LaunchRetry.Failure.retryable("Failed to resume existing session");
                     }
                 } else {
                     return quitAndLaunch(h, context);
@@ -310,22 +304,20 @@ public class NvConnection {
                 if (e.getErrorCode() == 470) {
                     // This is the error you get when you try to resume a session that's not yours.
                     // Because this is fairly common, we'll display a more detailed message.
-                    context.connListener.displayMessage("This session wasn't started by this device," +
+                    return LaunchRetry.Failure.definitive("This session wasn't started by this device," +
                             " so it cannot be resumed. End streaming on the original " +
                             "device or the PC itself and try again. (Error code: "+e.getErrorCode()+")");
-                    return false;
                 }
                 else if (e.getErrorCode() == 525) {
-                    context.connListener.displayMessage("The application is minimized. Resume it on the PC manually or " +
+                    return LaunchRetry.Failure.definitive("The application is minimized. Resume it on the PC manually or " +
                             "quit the session and start streaming again.");
-                    return false;
                 } else {
                     throw e;
                 }
             }
             
             LimeLog.info("Resumed existing game session");
-            return true;
+            return null;
         }
         else {
             return launchNotRunningApp(h, context);
@@ -333,19 +325,17 @@ public class NvConnection {
     }
 
     /** Quits whatever the host is running, then launches the requested app in its place. */
-    protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
+    private LaunchRetry.Failure quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
         try {
             if (!h.quitApp()) {
-                context.connListener.displayMessage("Failed to quit previous session! You must quit it manually");
-                return false;
+                return LaunchRetry.Failure.retryable("Failed to quit previous session! You must quit it manually");
             } 
         } catch (HostHttpResponseException e) {
             if (e.getErrorCode() == 599) {
-                context.connListener.displayMessage("This session wasn't started by this device," +
+                return LaunchRetry.Failure.definitive("This session wasn't started by this device," +
                         " so it cannot be quit. End streaming on the original " +
                         "device or the PC itself. (Error code: "+e.getErrorCode()+")");
-                return false;
             }
             else {
                 throw e;
@@ -356,17 +346,36 @@ public class NvConnection {
     }
     
     /** Launches an app on a host that currently has nothing running. */
-    private boolean launchNotRunningApp(NvHTTP h, ConnectionContext context)
+    private LaunchRetry.Failure launchNotRunningApp(NvHTTP h, ConnectionContext context)
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
         if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
-            context.connListener.displayMessage("Failed to launch application");
-            return false;
+            return LaunchRetry.Failure.retryable("Failed to launch application");
         }
         
         LimeLog.info("Launched new game session");
         
-        return true;
+        return null;
+    }
+
+    /**
+     * One launch attempt for {@link LaunchRetry}, with the exceptions classed as failures.
+     *
+     * <p>An HTTP error carries the host's own code and is not retried, as before. Any other IO or
+     * parse error is: it is what a host that is reachable but not yet serving looks like, and it
+     * implicates the HTTP ports, which the failure dialog then names.
+     */
+    private LaunchRetry.Failure attemptLaunch() {
+        try {
+            return startApp();
+        } catch (HostHttpResponseException e) {
+            e.printStackTrace();
+            return new LaunchRetry.Failure(e.getMessage(), 0, e.getErrorCode(), false);
+        } catch (XmlPullParserException | IOException e) {
+            e.printStackTrace();
+            return new LaunchRetry.Failure(e.getMessage(),
+                    MoonBridge.ML_PORT_FLAG_TCP_47984 | MoonBridge.ML_PORT_FLAG_TCP_47989, 0, true);
+        }
     }
 
     /**
@@ -386,43 +395,32 @@ public class NvConnection {
 
                 context.connListener.stageStarting(appName);
 
-                // A host that has just woken up can accept our connection while Sunshine is
-                // still initialising, which fails the launch in a way that succeeds moments
-                // later. Retry a few times before surfacing the failure to the user.
-                int launchAttempt = 0;
-                while (true) {
-                    boolean retry;
+                // Retried while the host may still be starting; see LaunchRetry. Every way out
+                // of the loop but success and teardown ends in exactly one stageFailed().
+                boolean launched = LaunchRetry.run(NvConnection.this::attemptLaunch,
+                        new LaunchRetry.Reporter() {
+                            @Override
+                            public void retrying(LaunchRetry.Failure failure, int attempt) {
+                                LimeLog.warning("Launch attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
+                                        + " failed, retrying: " + failure.message());
+                                context.connListener.stageRetrying(appName);
+                            }
 
-                    try {
-                        if (startApp()) {
-                            context.connListener.stageComplete(appName);
-                            break;
-                        }
-                        retry = context.connListener.stageFailed(appName, 0, 0);
-                    } catch (HostHttpResponseException e) {
-                        e.printStackTrace();
-                        retry = context.connListener.stageFailed(appName, 0, e.getErrorCode());
-                        if (!retry) {
-                            context.connListener.displayMessage(e.getMessage());
-                        }
-                    } catch (XmlPullParserException | IOException e) {
-                        e.printStackTrace();
-                        retry = context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_TCP_47984 | MoonBridge.ML_PORT_FLAG_TCP_47989, 0);
-                        if (!retry) {
-                            context.connListener.displayMessage(e.getMessage());
-                        }
-                    }
-
-                    if (!retry || ++launchAttempt >= LAUNCH_ATTEMPTS) {
-                        return;
-                    }
-
-                    try {
-                        Thread.sleep(LAUNCH_RETRY_DELAY_MS);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
+                            @Override
+                            public void failed(LaunchRetry.Failure failure, int attempt) {
+                                LimeLog.severe("Launch failed on attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
+                                        + (failure.retryable() ? "" : " (not retryable)") + ": " + failure.message());
+                                if (failure.message() != null) {
+                                    context.connListener.displayMessage(failure.message());
+                                }
+                                context.connListener.stageFailed(appName, failure.portFlags(), failure.errorCode());
+                            }
+                        },
+                        Thread::sleep);
+                if (!launched) {
+                    return;
                 }
+                context.connListener.stageComplete(appName);
 
                 ByteBuffer ib = ByteBuffer.allocate(16);
                 ib.putInt(context.riKeyId);

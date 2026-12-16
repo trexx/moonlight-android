@@ -387,7 +387,7 @@ it is switched on.
 > hardware time than has gone into it.
 >
 > Source: commit `810858bf` on `feature/audio-observability`, which also carries the readback
-> instrumentation the measurement depends on. That instrumentation is **not** on master, so
+> instrumentation the measurement depends on. That instrumentation is **not** on main, so
 > reproducing these numbers here means building that branch.
 
 ---
@@ -1813,7 +1813,7 @@ non-debuggable release build, which is what makes this the only performance meth
 
 ---
 
-## 16. Loss recovery (upstream `62e0663` and carried patches 0004–0005)
+## 16. Loss recovery (upstream `62e0663`, atomics and intra refresh)
 
 All of these need deliberate packet loss to mean anything. Stream over Wi-Fi at a distance, or
 shape the link — the point is to force the FEC queue to give up on whole frames, not merely
@@ -1879,10 +1879,12 @@ P-frames referencing a keyframe it never fully had.
       that hit a keyframe. Persistent corruption that clears only on the next periodic
       keyframe is the symptom this fixes.
 
-### Atomics (patch 0004)
+### Atomics (patch 0004, now upstream)
 
-No behaviour change is expected; this is a regression check on the teardown path, which the
-patch touches on every connection.
+Patch 0004 was dropped at the `bf0fe07` bump (§34): upstream's own C11 atomics cover the same two
+variables (`b0deb0a`, `7fd0f25`) and several more. The checks are unchanged, but they now test
+upstream's memory orderings rather than ours. No behaviour change is expected; this is a
+regression check on the teardown path, which runs on every connection.
 
 - [ ] **Connect and disconnect ten times in a row** without a hang or crash.
 - [ ] **Background the app mid-stream** (Home, or a PiP transition) and return. `onStop()` is
@@ -1891,9 +1893,11 @@ patch touches on every connection.
       `interruptConnection()` races a `startConnection()` that holds the monitor.
 - [ ] Verify on **armeabi-v7a**, not only arm64. 32-bit codegen is where this would show.
 
-### Intra refresh (patch 0005)
+### Intra refresh (patch 0005, now upstream)
 
-Needs **Sunshine on an NVIDIA GPU**; AMD and Intel hosts parse the attribute and ignore it.
+Patch 0005 was dropped at the `bf0fe07` bump (§34): upstream merged the same change as `0d92c94`,
+same `0x80` capability bit and the same SDP attribute, so `MoonBridge.CAPABILITY_INTRA_REFRESH`
+did not change. Needs **Sunshine on an NVIDIA GPU**; AMD and Intel hosts parse the attribute and ignore it.
 
 - [ ] **Default off is unchanged.** With the setting off, the stream behaves exactly as
       before. This is the one that matters — the feature is opt-in precisely so the default
@@ -2324,8 +2328,19 @@ warns of *"huge latency penalties … Old Amlogic decoders are known to have thi
 why `isAmlogicRfiSafe` defaults false. The one decoder that can reach this code is the one with the
 worst reputation for it.
 
-**Note the asymmetry before spending a session on this.** Taking `68adf9ec` deletes a defensive
-hint and gains nothing — there is no performance, size or clarity win on the table. Even a clean
+**The level also caps bitrate, which the table above leaves out.** `level_idc` sets `MaxBR` and
+`MaxCPB` as well as `MaxDpbMbs`. For High profile, level 4.2 allows 62.5 Mbit/s; 5.0 allows
+168.75 Mbit/s. The bitrate slider goes to 150 Mbit/s, so a Homatics streaming H.264 at 1080p60
+above about 62 Mbit/s receives an SPS that the stream itself violates. A decoder that sizes its
+*input* buffers from the level, rather than its DPB, could truncate or stall on a large IDR
+frame. That would show up as corruption or a hitch on keyframes, not as added latency. This is
+the likeliest reason for upstream to drop the patch on modern Android, and the one case where
+taking `68adf9ec` would fix something rather than only remove a hint. It has not been observed.
+The checklist item below tests it.
+
+**Note the asymmetry before spending a session on this.** Except for the bitrate case above,
+taking `68adf9ec` deletes a defensive hint and gains nothing — there is no performance, size or
+clarity win on the table. Even a clean
 measurement only upgrades the finding from "unknown" to "safe to take", never to "worth taking".
 Run this out of curiosity about the decoder, or to close the question; not to unblock anything.
 
@@ -2358,6 +2373,12 @@ Run this out of curiosity about the decoder, or to close the question; not to un
       are coarse enough that identical configurations have differed by several milliseconds run to
       run. If `perf/latency-histogram` is available, its microsecond percentile histograms are the
       better instrument here and turn a four-run guess into one run.
+- [ ] **High bitrate, patched build only.** H.264, 1080p60, bitrate at 100 Mbit/s or above, on a
+      scene that forces large keyframes (fast camera movement, or open the in-stream menu and
+      request a keyframe repeatedly). Watch for blocking or smearing that clears on the next
+      keyframe, or a hitch on each keyframe, and check logcat for codec errors. If any of these
+      appear and go away at 50 Mbit/s, the level patch is breaking the decoder's input sizing,
+      and that is a reason to take `68adf9ec` on its own.
 - [ ] **Negative control: the Shield is unchanged.** RFI is active there, so neither build should
       differ at all. A difference on the Shield means the experiment changed something other than
       what it intended.
@@ -2799,7 +2820,395 @@ setup. Numbered 32 because §31 is taken on the open input-buffer branch.
 
 ---
 
-## 33. Controller arrival before the stream is up
+## 33. Launcher shortcuts and the TV channel run off the UI thread
+
+AGP 9.5's Lint (`ThreadConstraint`) found `ShortcutManager` calls, which the platform annotates
+`@WorkerThread`, reached from the UI thread: applying a host's cached app list, and the first
+report `ComputerManagerService.startPolling()` delivers synchronously for every host. Other UI
+thread callers — selecting a host, removing one, pinning a game — did the same without being
+flagged. `ShortcutHelper` now does all shortcut and TV channel work on one background-priority
+thread of its own. Nothing on the stream path changed; what can regress is the shortcuts
+themselves, and a wrong thread hop fails silently, so these need looking at rather than assuming.
+
+- [ ] **A host's shortcut appears** in the launcher after opening it, and its ranking rises
+      with use.
+- [ ] **Pinning a game** from the app grid's menu still shows the launcher's pin dialog, and the
+      "unable to pin" toast still appears where pinning is unsupported.
+- [ ] **Removing a host disables its shortcuts** with the "deleted" reason when tapped.
+- [ ] **Newly pairing a host still asks to show its channel** on the Android TV home screen. The
+      request is now posted back to the UI thread after the channel is created; a missing prompt
+      would mean it never was.
+- [ ] **No ANR or jank when opening the browse screen** with several paired hosts. That is the
+      case the move was for; it was never measured before the change, so this is a check for
+      regressions, not a claimed improvement.
+
+---
+
+## 34. moonlight-common-c `bf0fe07`, then `10f876b`
+
+84 upstream commits past `41cedb8`, with enet `dc2b340` and nanors `5438d0e`. Builds for both ABIs
+with no compiler warnings and passes the unit tests; not yet run on either box. Patches 0004 and
+0005 were dropped because upstream now covers both (§16), and 0002 was re-cut for upstream's new
+stats structures. Upstream also gained host pairing and key generation in C (`81cdfa0`,
+`561f57a`), which this fork leaves out of the build: under Mbed TLS every pairing primitive is a
+stub, so pairing stays in Java.
+
+The JNI layer changed in three places, and the first check covers the riskiest of them.
+
+- [ ] **moonlight-common-c still logs.** Upstream moved its logger out of the connection callbacks
+      (`ec96ea0`), and an unset logger prints to stdout, which an Android app never sees. It is
+      now installed from `MoonBridge.init()`. Clear `persist.log.tag` first (see CLAUDE.md), start
+      a stream, and look for lines tagged `moonlight-common-c`, such as the RTSP handshake.
+      Silence here, with the stream working, means the logger is not installed, and every other
+      check in this file that greps for a common-c line becomes unreadable.
+- [ ] **A stream starts on both boxes, against every host in use.** `cd0f2f6` refuses hosts older
+      than GFE 3.22 / Sunshine 0.6 at connection start. Any host still in use should be far newer.
+- [ ] **The decrypt-failure counters still read.** Overlay or end-of-stream summary: they should
+      be present and zero. A missing row means the re-cut 0002 did not apply.
+- [ ] **Loss recovery is no worse than §16.** `e64327c` changed how a keyframe that is already
+      arriving satisfies a refresh request (`dropStatePending` now follows `decodingFrame`). Rerun
+      §16's loss checks on both boxes, particularly "a loss during a keyframe is followed by
+      `Waiting for IDR frame`".
+- [ ] **No corruption after FEC recovers a packet** when the host sends smaller packets than were
+      requested. Before `632b66f`, recovered packets were queued at the requested size and
+      padded with zeros mid-frame. Symptom: brief blocking that clears on the next frame, under
+      loss, on a host that caps its packet size.
+- [ ] **Quitting ends the session cleanly** with the host's termination reason in logcat. This is
+      §32's last item, now also covering ENet disconnects with short headers (`e80a786`).
+- [ ] **A second stream in the same process starts cleanly.** `0b4a44d` resets the frame-drop
+      count and the RTSP encryption sequence number between sessions; before it, a second session
+      could start with the first one's values.
+- [ ] Verify on **armeabi-v7a**. `e397ca7` fixes an out-of-bounds read reachable only on 32-bit,
+      from a forged length in the new large control messages (`4853e70`, also in this range).
+
+### Performance changes in this bump
+
+Two upstream changes add work to paths that run often. Both were taken unchanged, because both fix
+real races, and the estimated costs are well below anything this file's instruments can resolve.
+They are recorded here so a regression found later is not blamed on something else.
+
+**`e64327c`: a lock in the video depacketizer.** Taken once per video packet on the receive
+thread: 10–15k times a second at 150 Mbit/s. The only other code that takes it is a keyframe
+request (rare) and loss notification (the same thread), and it is released around
+`submitDecodeUnit()`, so the decoder never runs under it. Uncontended, a bionic mutex lock and
+unlock is on the order of tens of nanoseconds: a few microseconds per frame at most.
+
+- [ ] **Measure `recv→enqueue` before and after.** §28's debug-build percentiles cover exactly
+      this span. Compare p50 and p99 on the same host, resolution and scene as the §28 runs.
+      Expect no visible change. A shift of more than a bucket is worth reporting upstream.
+
+**`eac4c46`: the input and audio queues now wake their consumer on every item.** Previously this
+only happened when the queue went from empty to non-empty. Bionic's `pthread_cond_signal` makes a
+`futex` system call every time, so each extra wake costs about a microsecond. In steady state
+nothing changes: an input event or audio packet normally arrives at an empty queue whose consumer
+is waiting, which was signalled before too. The extra calls happen during bursts (a fast mouse,
+two pads at once) and on the input packet free list, which is offered once per sent input packet
+and usually has no waiter. Video does not use these queues, because both boxes use direct submit.
+
+- [ ] **Input feel is unchanged**, with a 1000 Hz mouse and two pads at once. There is no
+      instrument for input latency here; this is a feel check, and nothing is expected to change.
+
+### Follow-up: `10f876b`
+
+Two more upstream commits, taken before any of the above had run on a box, so the checks above
+cover both pins at once. 0002 applies unchanged, since neither touches a file it patches, and the
+JNI layer needs nothing.
+
+- **`b6ad5ec`** drops two casts in `sendInputPacket()`, which runs once per input packet. The
+  function already returns `int`, and the old code cast it to `ssize_t` and back, so no behaviour
+  changes. The compiler may drop one sign extension on arm64.
+- **`10f876b`** range-checks the three Sunshine SDP attributes read once at RTSP setup: the feature
+  flags and the encryption flags the host supports and requests. A value that does not parse or
+  does not fit in 32 bits used to become whatever `strtoul()` made of it, and on `armeabi-v7a`,
+  where `long` is 32-bit, an oversized value saturated to `0xFFFFFFFF`, turning every flag on. It
+  now counts as absent, and the caller's fallback of 0 applies. A well-formed Sunshine response
+  parses exactly as before on both ABIs.
+
+There is no separate box check. Sunshine sends these attributes as plain decimal, which parses
+exactly as before, so §34's stream-start check covers both commits. common-c logs nothing about
+the negotiated encryption, so a host sending a malformed value would show no symptom here beyond
+its video and audio arriving unencrypted.
+
+### Follow-up: building less of it
+
+common-c is still taken whole from upstream. What changed is which parts of it reach the APK,
+using only build flags in `moonlight-core/Android.mk` and no source patch.
+
+- **Hidden symbols.** moonlight-core now compiles with `-fvisibility=hidden`, so the 33 `JNIEXPORT`
+  functions are its only exports. Before, the dynamic symbol table held 390 entries: the 33 JNI
+  functions plus 357 internals, nearly all of them from common-c, enet and nanors, and the rest
+  the glue's own `Bridge*` and `SDL_*` helpers. Every one was a GC root, so the release build's
+  `--gc-sections` could drop none of them. Now it drops what Java cannot reach, including:
+  - `LiTestClientConnectivity`
+  - the pairing and key-generation stubs in `PlatformCrypto.c`
+  - `LiPollNextVideoFrame`
+  - input senders with no Java binding, such as `LiSendPenEvent`
+
+  Stripped release `libmoonlight-core.so` shrank from 460,344 to 408,304 bytes on `arm64-v8a`
+  (−11.3%) and from 344,124 to 308,424 on `armeabi-v7a` (−10.4%).
+- **`enet/win32.c`** is no longer listed. It was already an empty object on Android.
+- **Kept:** `ConnectionTester.c`, because the port-flag helpers behind the connection-failure
+  dialog live there, and `FakeCallbacks.c`, which `LiStartConnection()` calls. The decoder thread
+  stays because it is dead only at runtime. Both boxes use direct submit, but
+  `MediaCodecDecoderRenderer` decides that per decoder, so the thread is still reachable code.
+  Removing it would need a source patch.
+
+**Latency.** Calls between common-c functions used to go through the PLT, because an exported
+symbol can be interposed. Now they are direct branches, and the PLT holds only libc, liblog and
+AAudio imports. That covers the per-packet receive path: `RtpvAddPacket`, the depacketizer and the
+`Plt*` lock wrappers. The saving is a few instructions per call and was not measured. Nothing
+moved onto a hot path, and nothing can get slower.
+
+**What can break.** A JNI function that loses `JNIEXPORT` still compiles and links, and then fails
+with `UnsatisfiedLinkError` on its first call. `JniExportsTest` parses both sides and fails on
+that, on a native method with no C implementation, and on an exported function nothing declares.
+It cannot prove that the shipped `.so` loads, which is what this check is for:
+
+- [ ] **Every JNI path still resolves**, on either box (both ABIs share the JNI glue; the Homatics
+      is the v7a build).
+      - Start a stream: connection, decoder and AAudio setup.
+      - Move the mouse and press keys and pad buttons: the input senders.
+      - Type with the on-screen keyboard: UTF-8 text.
+      - Open the overlay: stats and decrypt counters.
+      - End the stream normally.
+      - Then stream to a host with its firewall closing UDP 47998: the port-flag text in the
+        failure dialog.
+
+      Any missing export shows as a crash with `UnsatisfiedLinkError` in the dropbox (`dumpsys
+      dropbox --print data_app_crash`).
+
+---
+
+## 35. Upstream app fixes: LED, early `onCreate()` exit, pairing name
+
+Ported from upstream moonlight-android `51fc9c2b`, `28f26d2a` and `f7175201`.
+
+- [ ] **A controller light bar still follows the game.** The update now catches the exception that
+      system_server throws when the device has gone, which used to kill the app. A colour that
+      stops changing would mean the update now fails silently. Look for
+      `Failed to update LED for controller` in logcat; it appears at most once per device.
+- [ ] **Unplug a DualSense while a game is changing its light bar.** The stream must carry on.
+- [ ] **Pairing shows the model name on the host.** Pair a box; logcat shows
+      `Pairing as device name: SHIELD_Android_TV` (or the Homatics model, spaces replaced by
+      underscores). Check what the host's list of paired clients actually shows. Some Sunshine
+      versions use the name typed next to the PIN instead, in which case this changes nothing
+      visible. Either way, pairing must still succeed.
+- [ ] Not reproducible on purpose, so not a checklist item: a key or joystick event arriving
+      while `Game` is finishing because of an invalid app ID used to crash the app. It now passes
+      the event to the platform.
+
+---
+
+## 36. NDK r30
+
+The NDK moved from r29 (`29.0.14206865`, clang-r563880c) to r30 (`30.0.16248370`, clang-r574158c).
+Both are Clang 21. r30's notes list miscompile and crash fixes, among them an ARM `-O3` hang, plus
+better ARM dot-product codegen and sysroots up to API 37. They list no ABI, ndk-build, minimum-API
+or default-flag changes. Both ABIs build clean with no warnings, the 16 KB `LOAD` alignment is
+unchanged, and the unit tests are not affected. Not yet run on either box.
+
+Release libraries, r29 → r30, in bytes:
+
+| Library | `arm64-v8a` | `armeabi-v7a` |
+|---|---:|---:|
+| `libmoonlight-core.so` | 459,280 → 459,328 | 343,384 → 343,488 |
+| `libxow-driver.so` | 524,424 → 385,536 | 374,652 → 283,852 |
+| `libusb1.0.so` | 102,648 → 102,368 | 67,836 → 67,740 |
+
+The APK went from 5,017,688 to 4,779,436 bytes. Almost all of that is `libxow-driver.so`: r30's
+static libc++abi no longer links in `__cxa_demangle`, the C++ name demangler, so its `.text` fell
+from 243 KB to 145 KB on arm64. Nothing in the driver calls it, and only the Xbox wireless dongle
+and wired GIP pads load that library.
+
+The ARMv8 crypto build from §20 is unchanged. `aesce.o` for `armeabi-v7a` holds 16 `aese.8` and
+13 `aesmc.8` instructions under both r29 and r30, counted with `llvm-objdump -d` on the object
+file. §20's figure of 54 was counted some other way, which is not recorded.
+
+- [ ] **A stream starts and runs on both boxes.** All three native libraries are rebuilt by a newer
+      compiler, so this is the basic check. Run §34's checklist at the same time if it is still
+      open, since both changes land together.
+- [ ] **Decode and network latency are no worse.** `libmoonlight-core.so` (depacketizer, FEC,
+      AES-GCM) runs on the receive threads for every packet. Compare the end-of-stream summary
+      against an r29 build on the same host and network, as CLAUDE.md describes, not the
+      overlay.
+- [ ] **The Xbox wireless dongle still pairs a controller and passes input** on whichever box it
+      is used with. `libxow-driver.so` changed the most, and its C++ exception handling is what
+      lost the demangler.
+
+### Follow-up: xow driver visibility, and libusb linked in
+
+`libxow-driver.so` exported its own classes and every libc++ symbol it pulled in: 907 symbols on
+`arm64-v8a` and 1009 on `armeabi-v7a`. An exported symbol is a GC root, so the release
+`--gc-sections` could drop none of them. The note that once sat in its `Android.mk`, that the
+section flags changed nothing, was right about the bytes and wrong about the cause.
+
+It now builds with `-fvisibility=hidden -fvisibility-inlines-hidden` and `--exclude-libs,ALL`, and
+exports only `JNI_OnLoad`, which binds the twenty natives through `RegisterNatives`. libusb is linked
+into it statically instead of shipping as `libusb1.0.so`. Upstream's own `libusb.mk` is still what
+builds it, with `BUILD_SHARED_LIBRARY` pointed at a static rule for the length of the include, so
+a libusb release needs nothing from this repository. The driver calls 22 of libusb's 104 API
+functions, and the rest goes.
+
+Release libraries, in bytes:
+
+| | `arm64-v8a` | `armeabi-v7a` |
+|---|---:|---:|
+| `libxow-driver.so` before | 385,536 | 283,852 |
+| `libusb1.0.so` before | 102,368 | 67,740 |
+| Hiding symbols alone | 209,096 + 102,368 | 152,808 + 67,740 |
+| libusb linked in (now) | 268,088 | 193,012 |
+
+Overall, 488 KB of native code becomes 268 KB on `arm64-v8a` (−45%), and 352 KB becomes 193 KB on
+`armeabi-v7a` (−45%).
+
+**Latency.** Calls within the driver were PLT calls, and so were its calls into libusb, which take
+one or more per USB transfer. All of them are now direct branches. That covers the per-packet
+input path from the dongle and wired pads, and the pad-audio transfers. It saves a few
+instructions per call and was not measured. Nothing is added to any path. Loading the driver now
+opens one library instead of two, once, when its Java classes first load.
+
+**What could break.** If `JNI_OnLoad` lost `JNIEXPORT`, the library would still load and register
+nothing, and the first call into it would throw `UnsatisfiedLinkError`. `JniExportsTest` fails on
+that. Exceptions do not cross a library boundary: the driver throws and catches its own, against
+its own copy of libc++abi. libusb's Android log calls now resolve through the driver's own `-llog`.
+
+- [ ] **The dongle and a wired GIP pad still work**, on either box. For each:
+      - It connects and passes input.
+      - It rumbles.
+      - Headset audio still works as §10 describes, on a pad with a 3.5 mm jack.
+
+      Then unplug the dongle mid-stream to exercise the driver's error paths. That must not crash
+      the app; read crashes with `dumpsys dropbox --print data_app_crash`.
+- [ ] **No `libusb1.0.so` in the installed APK** (`unzip -l` on the APK), and no dlopen failure
+      in logcat when the first pad connects.
+
+## 37. Mbed TLS 3.6.8
+
+Mbed TLS moved from 3.6.7 to 3.6.8, still on the 3.6 LTS line. Most of the release fixes TLS,
+X.509 and ECC, which this build compiles out (`moonlight_mbedtls_config.h` keeps only AES-CBC,
+AES-GCM and CTR-DRBG). Three changes reach code that is built:
+
+- **Spectre v1 hardening (CVE-2026-115493, CVE-2026-93833).** These are on by default, since
+  `MBEDTLS_SPECTRE_V1_COUNTERMEASURES` is not set to 0. In `aes.c` and `gcm.c` the masks sit only
+  in the software fallback, which neither box takes because both use the ARMv8 crypto
+  extensions (§20). In `cipher.c`, which PSA's built-in cipher driver calls for CBC, each
+  `mbedtls_cipher_update()` and `set_iv()` gains a few masked compares. That is a handful of ALU
+  instructions per packet next to the microseconds of AES in §20's table.
+- **`getrandom()` for PSA initialisation** on bionic instead of `/dev/urandom`, once per stream.
+- **Size:** `libmoonlight-core.so` grew by about 450 bytes per ABI. `aesce.o` for `armeabi-v7a`
+  still holds 16 `aese.8` and 13 `aesmc.8`, as in §36.
+
+Both ABIs build with no warnings, and lint and the unit tests pass. Not yet run on either box.
+
+- [ ] **A stream starts and decrypts on both boxes.** Video, audio and input all decrypt: the
+      decrypt-failure counters (§34) read zero in the overlay and the end-of-stream summary.
+- [ ] **No change in network or decode latency** against a 3.6.7 build, from the end-of-stream
+      summary on the same host and network. Expect none; this is the check that the per-packet
+      masks really are noise.
+
+## 38. Deprecated API clean-up
+
+The Java build now fails on any deprecation warning (`-Xlint:deprecation -Werror`). Getting to
+zero took four kinds of change, and three of them need checking on the boxes:
+
+- **Deleted phone-only code.** Checks that are always true on a television went, along with what
+  they guarded: the non-TV refresh-rate branch in `Game`, `FLAG_FULLSCREEN`, the display-cutout
+  "Native Full-Screen" resolution in the settings, and the `FLAG_TRANSLUCENT_NAVIGATION` toggle in
+  `UiHelper`. All of it relies on both boxes reporting `android.hardware.type.television`, which
+  the Android TV CDD requires.
+- **Old calls kept on purpose, behind a narrow suppression.** Each one either has no replacement
+  on the Shield (API 30) or has one that has not been tried on the Homatics (API 34). The comment
+  at each site points here.
+- **`SpinnerDialog` rebuilt** on `AlertDialog` with a framework `ProgressBar`, because
+  `ProgressDialog` is deprecated. This is the "Connecting..." dialog and the other blocking
+  progress dialogs.
+- **Settings opened by file name.** `PreferenceManager.getDefaultSharedPreferences()` is replaced
+  by `PreferenceConfiguration.sharedPreferences()`, which opens the same
+  `<package>_preferences` file by name. A unit test pins the name, and an upgrade install should
+  show it is the same file.
+
+Nothing on a per-frame path changed. The key-frame flag in the submit path is the same constant
+under its current name. Not yet run on either box.
+
+- [ ] **Both boxes report the television feature.**
+      `adb shell pm list features | grep -E 'television|leanback'` lists
+      `android.hardware.type.television` on each. If either box lacks it, the deleted branches
+      were live there and the commit that removed them has to be revisited.
+- [ ] **Settings survive an upgrade.** Install over the previous build without uninstalling. Every
+      setting reads as before, so the file opened by name is the one the old call opened.
+- [ ] **The settings lists are unchanged.** The resolution list offers native modes only above
+      4K, as before, under the "Native" label. The HDR toggle appears exactly where it did: on the
+      Homatics and the Shield with an HDR10 display attached, and not without one.
+- [ ] **HDR streams as before** on an HDR10 display, on both boxes. `HdrSupport` still reads
+      `HdrCapabilities.getSupportedHdrTypes()`, deprecated in API 34. On the Homatics, compare it
+      with what the current mode reports (`Display.Mode.getSupportedHdrTypes()`, or per-mode HDR
+      types in `adb shell dumpsys display` if it lists them). If the two agree for every mode the
+      box offers, the Homatics can move to the per-mode call. If they differ, record how.
+- [ ] **Wi-Fi locks during a stream, if streaming over Wi-Fi.** `adb shell dumpsys wifi` while
+      streaming shows what is held. The app takes both `WIFI_MODE_FULL_HIGH_PERF` (deprecated in
+      API 34) and `WIFI_MODE_FULL_LOW_LATENCY`. On the Homatics the first should show up as a
+      second low-latency lock. On the Shield it is its own lock. The open question is whether the
+      Shield's Wi-Fi honours the low-latency lock alone. To settle it, A/B a build without the
+      high-perf lock on the same host and network, using the end-of-stream network latency and
+      the jitter it reports, not the overlay. Remove the lock only if the Shield shows no
+      difference.
+- [ ] **Soft keyboard text with no keycode reaches the host on the Homatics.** During a stream,
+      type an emoji or an accented character from the on-screen keyboard. The deprecated
+      `ACTION_MULTIPLE` path in `Game.handleKeyMultiple()` stays until something shows Android 14
+      keyboards no longer send it. A temporary log line in that method settles which path the
+      text took. If it never fires on either box with the keyboards in use, the method can go.
+- [ ] **Rumble feels the same** on both boxes with an Android-enumerated pad. The vibrator calls
+      moved into helpers, but the calls themselves did not change, so any difference is a
+      regression. Pads driven over USB by this app do not use them.
+- [ ] **USB pads attach.** Plug in a pad that `UsbDriverService` drives (§2, §4). It asks for
+      permission, is claimed, and is released on unplug. The device now comes out of the intent
+      through one helper instead of three call sites.
+- [ ] **The progress dialog looks right on a television.** Connect to a host. The spinner sits to
+      the left of the message, the dialog's padding matches the other dialogs, nothing falls in
+      the overscan border, the message updates as the connection advances, and Back cancels.
+- [ ] **Bars stay hidden and layouts unchanged.** Browse and the stream look as they did, with no
+      system bar flash on entering or leaving a stream. `FLAG_FULLSCREEN` and
+      `FLAG_TRANSLUCENT_NAVIGATION` are gone, and the three `setDecorFitsSystemWindows(false)`
+      calls go through one helper.
+
+## 39. A failed app launch always ends in a dialog
+
+Before this change, a launch the host refused without an HTTP error code could never be reported.
+That covers this client not being paired, the app missing from the host's list, a session started
+by another device, and a plain "Failed to launch application". `Game.stageFailed()` answered
+"retry" to every failure with error code 0 and showed nothing. After five attempts `NvConnection`
+gave up without a callback. The user saw one toast per attempt and then a spinner stuck on
+"Waiting for the host to be ready…".
+
+The retry decision now lives in `LaunchRetry`, which reports exactly one final failure whenever it
+stops. A unit test pins that. Failures where the host named a reason (not paired, HEVC or AV1
+needed above 4K, app not in the list, HTTP 470/525/599 for a session that is not ours or is
+minimised, a malformed server version) now fail on the first attempt. Only a bare refusal to
+launch, resume or quit, and IO or parse errors, are retried: up to five attempts two seconds
+apart, as before. A host-specific HTTP error is still not retried. `stageFailed()` always shows the
+dialog now, with the error code left out when there is none. The reason arrives as a toast just
+before the dialog, once instead of once per attempt.
+
+Each retry is logged as `Launch attempt N of 5 failed, retrying: …`, and the final failure as
+`Launch failed on attempt N of 5`. On the Homatics, clear `persist.log.tag` first (CLAUDE.md,
+*Profiling*). Not yet run on either box.
+
+- [ ] **The wake-up case still recovers.** Put the host to sleep, wake it, and start an app from
+      the box straight away. The spinner should show "Waiting for the host to be ready…" and the
+      stream should then start. The log shows which failure the waking host produces. If it is
+      one of the reasons now classed as definitive, that class is wrong for this host, and
+      `startApp()` needs to return it as retryable instead.
+- [ ] **An unpaired client fails at once.** Unpair from the host's side (Sunshine's web UI), then
+      start an app from the box. Expect one "Device not paired" toast and the failure dialog
+      within a second or two. Before the fix this was five toasts over about ten seconds and then
+      a spinner that never cleared.
+- [ ] **Exhausted retries end in the dialog.** Stop Sunshine on a host the box still sees as
+      online, then start an app. Expect five attempts over eight seconds or more (each also waits for its connection to time out), then the dialog
+      naming TCP 47984 and 47989.
+
+---
+
+## 40. Controller arrival before the stream is up
 
 Built and unit-tested only; not yet run on either box. A controller is assigned a number on its
 first input, and the USB driver service starts from `Game.onCreate()` — so a Pro Controller that
@@ -2854,7 +3263,6 @@ upstream's, kept for other Android TV boxes; an Android 12 or 13 box is what wou
 | §17.1 sub-50 fractional | A 23.976 or 29.97 Hz output mode specifically — 59.94 takes the other branch and cannot settle it |
 | §18.2 two-client check | A second Moonlight client against the same host |
 | §30 debug boxes | Shield: a debug build in min-latency for the presented counter, then cap-FPS for the gating check. Homatics: any build in min-latency. The mechanism itself is verified on the Shield's release build |
-| §33 Android 12/13 guards | Any Android TV box on API 31-33, with a non-PlayStation pad for the LED check and a third-party pad for the sensor one |
 | §19 | Both target devices; the survey differs per SoC |
 | §26 badge centring | Either box, on a television at normal viewing distance |
 | §20 | The Homatics specifically — the Shield cannot verify a change scoped to `armeabi-v7a` |
@@ -2863,3 +3271,9 @@ upstream's, kept for other Android TV boxes; an Android 12 or 13 box is what wou
 | §23 Controllers screen | A device with no USB host support, or a build run with the feature absent, for the dependency-crash path |
 | §25 | The Homatics on a 1080p60 display, streaming H.264 — the Shield keeps RFI and never runs the patch |
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
+| §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
+| §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
+| §40 Android 12/13 guards | Any Android TV box on API 31-33, with a non-PlayStation pad for the LED check and a third-party pad for the sensor one |
+| §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
+| §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
+| §39 wake-up | A host that sleeps, and a way to wake it (Wake-on-LAN from the box, or by hand) |

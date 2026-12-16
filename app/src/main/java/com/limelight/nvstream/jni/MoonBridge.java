@@ -490,8 +490,10 @@ public class MoonBridge {
     // counts every packet before decryption runs and so is the denominator.
     public static final int RTP_STAT_DECRYPT_FAILED = 7;
 
-    // Counters are cumulative for the lifetime of the stream. Safe to call at any
-    // time - moonlight-common-c returns a zeroed struct when no stream is active.
+    // Counters are cumulative for the lifetime of the stream. Safe to call at any time: the
+    // native side copies them out of the library's static queue state, which is zeroed when a
+    // stream *starts* rather than when it ends. So they read zero before the first stream, and
+    // after a stream ends they keep its final totals until the next one begins.
     public static native long[] getRTPAudioStats();
 
     public static native long[] getRTPVideoStats();

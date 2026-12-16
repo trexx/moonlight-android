@@ -2261,7 +2261,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * @return {@code MoonBridge.DR_OK}, or {@code DR_NEED_IDR} to ask the host for a fresh IDR
      *         frame when the decoder has lost its state
      */
-    @SuppressWarnings("deprecation")
     @Override
     public int submitDecodeUnit(byte[] decodeUnitData, int decodeUnitLength, int decodeUnitType,
                                 int frameNumber, int frameType, char frameHostProcessingLatency,
@@ -2856,7 +2855,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         if (frameType == MoonBridge.FRAME_TYPE_IDR) {
-            codecFlags |= MediaCodec.BUFFER_FLAG_SYNC_FRAME;
+            codecFlags |= MediaCodec.BUFFER_FLAG_KEY_FRAME;
 
             // If we are using fused IDR frames, submit the CSD with each IDR frame
             if (fusedIdrFrame && !csdSubmittedForThisFrame) {
