@@ -28,8 +28,8 @@ public abstract class AbstractController {
     public static final int NO_PLAYER_NUMBER = -1;
 
     // The host's player number for this pad, 0-based. Assigned by ControllerHandler on the pad's
-    // first input report - not before, because the arrival it sends with it is lost if the
-    // stream is not up yet - and cleared when the pad goes away. Written on the driver thread,
+    // first input report, which is when a pad is numbered (and its arrival sent, or retried until
+    // the stream is up), and cleared when the pad goes away. Written on the driver thread,
     // read on the UI thread by the game menu, hence volatile. Lives here rather than only on the
     // handler's context so the menu, which holds the controller and nothing else, need not reach
     // into the handler's maps from a thread that does not own them.

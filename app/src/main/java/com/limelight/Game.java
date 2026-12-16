@@ -2483,9 +2483,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * the pad-audio submenu names pads, so a number here is the same pad there.
      *
      * <p>UI thread only: the menu opens from {@link #onBackPressed} or a controller button on the
-     * main thread and calls this before showing each level. The label is a child of this
-     * activity's window, not a new layer, and the decoder is already stalled behind the menu's
-     * dialog, so the cost of building the text is not on any frame.
+     * main thread and calls this before showing each level. The stream keeps decoding behind the
+     * menu, so this is not free time, but the text is built here on the UI thread, which the
+     * decoder does not use, once per menu level. The label is a view in this activity's window
+     * rather than a new window, and the menu's dialog is already a layer over the video for as
+     * long as the label is up.
      */
     public void showControllerBatteryLabel() {
         var parts = new ArrayList<String>();
