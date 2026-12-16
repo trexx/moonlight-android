@@ -1,41 +1,53 @@
-import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+import org.gradle.api.tasks.testing.logging.TestLogEvent
 
 plugins {
-    id 'com.android.application'
+    alias(libs.plugins.android.application)
     // Coverage for the JVM unit tests only. This instruments the test JVM's copy of the
     // classes; it does not touch the APK. See the jacoco block below.
-    id 'jacoco'
+    jacoco
 }
 
 // Build identity. The version is the highest v* tag in the clone - releasing is tagging - and
 // the label under the settings list adds the commit, "-dirty" for uncommitted changes to
 // tracked files (the carried native patches do not count: .gitmodules sets ignore = dirty on
-// that submodule). Read with providers.exec, which is enough while the configuration cache is
-// off; it would go stale if that were turned on - revisit then.
-def gitOutput = { String... args ->
+// that submodule). Read with providers.exec rather than ProcessBuilder or Runtime.exec, so the
+// configuration cache records git's output as a configuration input: Gradle re-runs these git
+// commands on every build and only reuses the cached configuration when their output is unchanged.
+// A new tag, a new commit or a dirty tree therefore reconfigures and relabels the build rather
+// than leaving a stale label in the APK. Any other way of running git here would break that.
+fun gitOutput(vararg args: String): String =
     providers.exec {
         workingDir = rootProject.projectDir
-        commandLine(['git'] + args.toList())
-        ignoreExitValue = true
+        commandLine(listOf("git") + args)
+        isIgnoreExitValue = true
     }.standardOutput.asText.get().trim()
-}
-def highestTag = gitOutput('tag', '--list', 'v[0-9]*', '--sort=-v:refname').readLines().find { it } ?: ''
-def tagVersion = (highestTag =~ /^v(\d+(?:\.\d+)*)/)
-if (!tagVersion.find()) {
+
+val highestTag = gitOutput("tag", "--list", "v[0-9]*", "--sort=-v:refname").lines().firstOrNull { it.isNotEmpty() } ?: ""
+val versionFromTag = Regex("""^v(\d+(?:\.\d+)*)""").find(highestTag)?.groupValues?.get(1)
     // A one-commit clone has no tags. Fail rather than put a guessed version on a device.
-    throw new GradleException("No v* tag in this clone; run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'")
-}
-def versionFromTag = tagVersion.group(1)
-def buildLabel = "${versionFromTag} (${gitOutput('describe', '--always', '--dirty', '--abbrev=7', '--exclude=*')})"
+    ?: throw GradleException("No v* tag in this clone; run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'")
+val buildLabel = "$versionFromTag (${gitOutput("describe", "--always", "--dirty", "--abbrev=7", "--exclude=*")})"
+
+// The JDK version and vendor from gradle/gradle-daemon-jvm.properties, read once in the root
+// build.gradle.kts; see the comment there.
+val javaVersion = rootProject.extra["javaVersion"] as Int
+val javaVendor = rootProject.extra["javaVendor"] as JvmVendorSpec
 
 android {
     // Pinned so every build produces identical native binaries; the NDK is not source
-    // compatible across major versions.
-    ndkVersion = "29.0.14206865"
+    // compatible across major versions. Renovate does not read this line, so it is bumped by
+    // hand. Keep it on a version the GitHub runner image ships, or every CI build downloads
+    // the NDK first.
+    ndkVersion = "30.0.16248370"
 
+    // Android 17 QPR2 (platform 37.2): the newest stable SDK. It changes only which APIs and
+    // lint checks the compiler sees; runtime behaviour follows targetSdk below. Like the NDK,
+    // Renovate does not move it, and the GitHub runner image ships this platform.
     compileSdk = 37
+    compileSdkMinor = 2
 
-    namespace = 'com.limelight'
+    namespace = "com.limelight"
 
     defaultConfig {
         applicationId = "com.limelight"
@@ -51,13 +63,13 @@ android {
         versionCode = 314
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
-        ndk.debugSymbolLevel = 'FULL'
+        ndk.debugSymbolLevel = "FULL"
 
         // Both ARM ABIs are required by the target hardware and neither can be dropped:
         // arm64-v8a for the NVIDIA Shield TV, armeabi-v7a for the Homatics Box R 4K, which
         // runs a 32-bit userspace despite its 64-bit Amlogic S905X4. x86/x86_64 have no
         // consumer, since no Android TV box or phone is x86.
-        ndk.abiFilters 'arm64-v8a', 'armeabi-v7a'
+        ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a")
     }
 
     buildFeatures {
@@ -70,31 +82,31 @@ android {
     compileOptions {
         // Explicit so the build does not depend on the platform default encoding
         encoding = "UTF-8"
-        sourceCompatibility = JavaVersion.VERSION_26
-        targetCompatibility = JavaVersion.VERSION_26
+        sourceCompatibility = JavaVersion.toVersion(javaVersion)
+        targetCompatibility = JavaVersion.toVersion(javaVersion)
     }
 
     lint {
         // Non-English locales were removed from this fork, so every string is 'missing' a
         // translation by definition.
-        disable += 'MissingTranslation'
-        lintConfig = file('lint.xml')
+        disable += "MissingTranslation"
+        lintConfig = file("lint.xml")
     }
 
     testOptions {
         unitTests.all {
-            useJUnitPlatform()
+            it.useJUnitPlatform()
 
             // Gradle turns assertions on for test JVMs by default. Android disables them at
             // runtime, so leaving them on would let a test fail on a constraint that never
             // holds in production. Tests should see the same semantics the app does - which
             // also means an `assert` in main source is dead code, and belongs in a real check
             // or nowhere.
-            enableAssertions = false
+            it.enableAssertions = false
 
-            testLogging {
-                events 'failed'
-                exceptionFormat = 'full'
+            it.testLogging {
+                events(TestLogEvent.FAILED)
+                exceptionFormat = TestExceptionFormat.FULL
             }
         }
     }
@@ -102,7 +114,7 @@ android {
     packaging {
         resources {
             // BouncyCastle ships these in every one of its jars
-            excludes += ['META-INF/LICENSE.md', 'META-INF/NOTICE.md']
+            excludes += setOf("META-INF/LICENSE.md", "META-INF/NOTICE.md")
         }
     }
 
@@ -124,12 +136,12 @@ android {
         debug {
             // Suffixed so a debug build installs alongside a release one
             applicationIdSuffix = ".debug"
-            resValue "string", "app_label", "Moonlight (Debug)"
-            resValue "string", "build_label", "${buildLabel} debug"
+            resValue("string", "app_label", "Moonlight (Debug)")
+            resValue("string", "build_label", "$buildLabel debug")
 
-            minifyEnabled = true
-            shrinkResources = true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         release {
             // To whomever is releasing/using an APK in release mode with
@@ -163,12 +175,12 @@ android {
             //
             // TL;DR: Leave the following line alone!
             applicationIdSuffix = ".unofficial"
-            resValue "string", "app_label", "Moonlight"
-            resValue "string", "build_label", buildLabel
+            resValue("string", "app_label", "Moonlight")
+            resValue("string", "build_label", buildLabel)
 
-            minifyEnabled = true
-            shrinkResources = true
-            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -181,53 +193,82 @@ android {
     }
 }
 
-// Compile with JDK 26 regardless of the JDK running Gradle. 26 is the newest JDK whose class files
-// (major version 70) Android Lint can read: JDK 27 output makes lint log "Unsupported class file
-// major version 71" for every class and still exit green with its bytecode checks skipped, so a
-// bump past 26 needs that re-checked, not just a green CI run.
+// Compile with the JDK version and vendor named in gradle/gradle-daemon-jvm.properties. The daemon already runs on it,
+// so this resolves to the same install and downloads nothing; it is set anyway so the compiler
+// never depends on which JVM happens to host the daemon. It is 25 because that is the current LTS:
+// 26 was a six-month release whose updates stopped when 27 shipped, and no language feature from
+// it is used here, so staying on it bought nothing and meant a JDK bump every six months. 26 is
+// also the newest JDK whose class files (major version 70) Android Lint can read: JDK 27 output
+// makes lint log "Unsupported class file major version 71" for every class and still exit green
+// with its bytecode checks skipped, so a bump past 26 needs that re-checked, not just a green CI run.
 java {
     toolchain {
-        languageVersion = JavaLanguageVersion.of(26)
+        languageVersion = JavaLanguageVersion.of(javaVersion)
+        vendor = javaVendor
     }
+}
+
+// Deprecation warnings fail the build. javac only prints a one-line "uses or overrides a
+// deprecated API" note without -Xlint:deprecation, and the build cache replays a cached compile
+// without printing even that, so new deprecated calls went unseen until 200 had built up. A
+// deprecation that cannot be acted on for one of the two boxes (the Shield is API 30, so a
+// replacement added in 31-33 does not reach it) goes in a small @SuppressWarnings helper with the
+// reason, as HdrSupport and UiHelper.layOutUnderSystemBars() do; android.preference and
+// android.app.Fragment are suppressed class-wide in the settings screen by choice (StreamSettings).
+// -Werror applies to every warning javac emits by default, not only deprecation, which is
+// intended: there are none today and a new one should be looked at, not scrolled past.
+tasks.withType<JavaCompile>().configureEach {
+    options.compilerArgs.addAll(listOf("-Xlint:deprecation", "-Werror"))
 }
 
 // SettingsTreeTest reads res/xml straight from the source tree, which Gradle cannot infer. Without
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.
-tasks.withType(Test).configureEach {
-    inputs.dir('src/main/res/xml')
-            .withPropertyName('preferenceXml')
-            .withPathSensitivity(PathSensitivity.RELATIVE)
+//
+// JniExportsTest does the same with moonlight-core's JNI glue and the xow driver's JNI_OnLoad and
+// registration tables. The Java side needs no entry: its native declarations compile into the
+// classes already on the test classpath.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/main/res/xml")
+        .withPropertyName("preferenceXml")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(
+        fileTree("src/main/jni/moonlight-core") { include("*.c") },
+        "src/main/jni/xow_driver/xow_driver_jni.cpp",
+    )
+        .withPropertyName("jniGlue")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
-// 0.8.15 is the first release with official support for class file major version 70, which is
-// what the JDK 26 toolchain above emits; 0.8.14 only read it experimentally, and older versions
+// 0.8.14 is the first release with official support for class file major version 69, which is
+// what the JDK 25 toolchain above emits; 0.8.13 only read it experimentally, and older versions
 // fail instrumentation outright.
 jacoco {
-    toolVersion = '0.8.15'
+    toolVersion = "0.8.16"
 }
 
 // Reports coverage of the debug unit tests. Deliberately not wired into `check`, and with no
 // minimum threshold: the baseline is near zero, so a threshold would either be set so low it
 // asserts nothing or would fail every build. Add one via jacocoTestCoverageVerification once
 // the covered set has stabilised.
-tasks.register('jacocoTestReport', JacocoReport) {
-    dependsOn 'testDebugUnitTest'
-    group = 'verification'
-    description = 'Generates a coverage report for the debug unit tests.'
+tasks.register<JacocoReport>("jacocoTestReport") {
+    dependsOn("testDebugUnitTest")
+    group = "verification"
+    description = "Generates a coverage report for the debug unit tests."
 
     // Named exactly rather than found by scanning the build directory. A fileTree over
     // layout.buildDirectory makes Gradle treat every task that writes anywhere under app/build
     // as an undeclared dependency of this one, which fails validation as soon as this task
     // shares a build with assembleRelease.
-    executionData.from layout.buildDirectory.file('jacoco/testDebugUnitTest.exec')
-    sourceDirectories.from files('src/main/java')
-    classDirectories.from fileTree(
-            dir: layout.buildDirectory.dir('intermediates/javac/debug/compileDebugJavaWithJavac/classes'),
+    executionData.from(layout.buildDirectory.file("jacoco/testDebugUnitTest.exec"))
+    sourceDirectories.from(files("src/main/java"))
+    classDirectories.from(
+        fileTree(layout.buildDirectory.dir("intermediates/javac/debug/compileDebugJavaWithJavac/classes")) {
             // Generated types only. Everything hand-written stays in the denominator, including
             // the Activities that no JVM test can reach - the report is meant to show where the
             // gaps are, not to flatter the percentage.
-            excludes: ['**/R.class', '**/R$*.class', '**/BuildConfig.class']
+            exclude("**/R.class", "**/R\$*.class", "**/BuildConfig.class")
+        },
     )
 
     reports {
@@ -244,35 +285,35 @@ tasks.register('jacocoTestReport', JacocoReport) {
 // Deliberately has no declared outputs, so it runs every build: the script is idempotent and
 // costs a `git apply --reverse --check`, and a submodule reset between builds has to be
 // noticed rather than skipped as up to date.
-tasks.register('applyNativePatches', Exec) {
-    description = 'Applies carried upstream patches to native submodules.'
-    group = 'build setup'
+tasks.register<Exec>("applyNativePatches") {
+    description = "Applies carried upstream patches to native submodules."
+    group = "build setup"
 
     workingDir = rootProject.projectDir
-    commandLine 'python3', 'scripts/apply-native-patches.py'
+    commandLine("python3", "scripts/apply-native-patches.py")
 
-    inputs.files(rootProject.fileTree('patches') { include '**/*.patch' })
-            .withPropertyName('carriedPatches')
+    inputs.files(rootProject.fileTree("patches") { include("**/*.patch") })
+        .withPropertyName("carriedPatches")
 }
 
-tasks.named('preBuild') {
-    dependsOn 'applyNativePatches'
+tasks.named("preBuild") {
+    dependsOn("applyNativePatches")
 }
 
 dependencies {
     // Unit tests run on the JVM, not a device. Nothing here reaches the APK: testImplementation
     // is not on the app's runtime classpath and src/test is not compiled into any variant.
-    testImplementation platform('org.junit:junit-bom:6.1.3')
-    testImplementation 'org.junit.jupiter:junit-jupiter'
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.junit.jupiter)
+    testRuntimeOnly(libs.junit.platform.launcher)
 
     // BouncyCastle, not the platform crypto: pairing needs certificate generation and signing
     // primitives that Android's providers do not expose.
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.86'
-    implementation 'org.bouncycastle:bcpkix-jdk18on:1.86'
+    implementation(libs.bouncycastle.bcprov)
+    implementation(libs.bouncycastle.bcpkix)
     // jcodec is used only to parse and rewrite H.264 SPS for the decoder bitstream fixups
-    implementation 'org.jcodec:jcodec:0.2.5'
-    implementation 'com.squareup.okhttp3:okhttp:5.5.0'
+    implementation(libs.jcodec)
+    implementation(libs.okhttp)
     // Battery and connection state for SHIELD controllers, which Android does not report
-    implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
+    implementation(libs.shield.controller.extensions)
 }

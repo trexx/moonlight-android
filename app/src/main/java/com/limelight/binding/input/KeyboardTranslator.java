@@ -9,7 +9,6 @@ import android.view.KeyEvent;
 
 import com.limelight.utils.KeyMapper;
 
-import java.util.Arrays;
 
 /**
  * Class to translate a Android key code into the codes GFE is expecting
@@ -90,39 +89,23 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
      * assumes QWERTY, needs to receive.
      */
     private static class KeyboardMapping {
-        private final InputDevice device;
         private final int[] deviceKeyCodeToQwertyKeyCode;
 
         /** Builds the reverse map by asking the device which key produces each QWERTY character. */
         @TargetApi(33)
         public KeyboardMapping(InputDevice device) {
-            int maxKeyCode = KeyEvent.getMaxKeyCode();
-
-            this.device = device;
-            this.deviceKeyCodeToQwertyKeyCode = new int[maxKeyCode + 1];
-
-            // Any unmatched keycodes are treated as unknown
-            Arrays.fill(deviceKeyCodeToQwertyKeyCode, KeyEvent.KEYCODE_UNKNOWN);
-
-            for (int i = 0; i <= maxKeyCode; i++) {
-                int deviceKeyCode = device.getKeyCodeForKeyLocation(i);
-                if (deviceKeyCode != KeyEvent.KEYCODE_UNKNOWN) {
-                    deviceKeyCodeToQwertyKeyCode[deviceKeyCode] = i;
-                }
-            }
+            // KeyLocationTable drops keycodes outside the table, which a vendor layout can return
+            // and which crashed Game.onCreate() before it did.
+            this.deviceKeyCodeToQwertyKeyCode =
+                    KeyLocationTable.build(KeyEvent.getMaxKeyCode(), device::getKeyCodeForKeyLocation);
         }
 
         /**
          * @return the QWERTY keycode this device's key corresponds to, or
          *         {@link KeyEvent#KEYCODE_UNKNOWN} if the layout doesn't move this key
          */
-        @TargetApi(33)
         public int getQwertyKeyCodeForDeviceKeyCode(int deviceKeyCode) {
-            if (deviceKeyCode > KeyEvent.getMaxKeyCode()) {
-                return KeyEvent.KEYCODE_UNKNOWN;
-            }
-
-            return deviceKeyCodeToQwertyKeyCode[deviceKeyCode];
+            return KeyLocationTable.lookup(deviceKeyCodeToQwertyKeyCode, deviceKeyCode);
         }
     }
 

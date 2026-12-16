@@ -4,19 +4,34 @@ name: Build
 on:
   workflow_dispatch:
   pull_request:
-  # Runs on master so each merge records the APK metrics that pull requests are
+  # Runs on main so each merge records the APK metrics that pull requests are
   # compared against. Without this there is no baseline and the size report on a PR
   # can only show absolute numbers.
   push:
     branches:
-      - master
+      - main
 
 permissions:
   contents: read
-  # Needed to list master's workflow runs and download their metrics artifact
+  # Needed to list main's workflow runs and download their metrics artifact
   actions: read
 
 jobs:
+  # Checks gradle/wrapper/gradle-wrapper.jar against Gradle's published checksums, so a tampered
+  # or unknown wrapper jar fails CI rather than running in the other two jobs. Independent of
+  # both and needs no JDK, so it adds nothing to their wall time. android-torrtv and
+  # android-shakeytroll run the same job.
+  wrapper-validation:
+    name: Validate Gradle wrapper
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repo
+        uses: trexx/actions/.github/actions/checkout@main
+
+      - name: Validate Gradle wrapper
+        uses: trexx/actions/.github/actions/gradle-wrapper-validation@main
+
   # Deliberately not a dependency of the build job. Unit tests need no NDK and finish in
   # well under a minute, so they give a fast independent signal, and a red test should not
   # stop a maintainer getting an APK to try on real hardware - which is how most of this
@@ -26,34 +41,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Setup Java JDK
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6
-        with:
-          java-version: 26
-          distribution: 'corretto'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
-        with:
-            packages: ''
-
       # Submodules are the vendored C libraries, which no unit test touches - testDebugUnitTest
       # does not run ndk-build. They are checked out anyway so Gradle configuration cannot
       # depend on their absence; dropping them here would roughly halve this job if it proves
       # safe.
       - name: Checkout Repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: trexx/actions/.github/actions/checkout@main
         with:
           submodules: recursive
 
-      # The version is the highest v* tag (app/build.gradle); a one-commit checkout has none.
+      # The version is the highest v* tag (app/build.gradle.kts); a one-commit checkout has none.
       - name: Fetch version tags
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 
-      - name: Run unit tests
-        uses: burrunan/gradle-cache-action@404534c34a2faa40430357a3183522a845b04f3b # v3
+      # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
+      # Gradle finds a match instead of downloading a second one. Needs the checkout above.
+      - name: Set up Android build
+        uses: trexx/actions/.github/actions/setup-android@main
         with:
-          arguments: testDebugUnitTest jacocoTestReport
+          packages: ''
+
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest jacocoTestReport
 
       # Runs even when tests fail, so a failing run still shows what the covered set was
       - name: Summarise coverage
@@ -66,7 +76,7 @@ jobs:
 
       - name: Upload test and coverage reports
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: trexx/actions/.github/actions/upload-artifact@main
         with:
           name: test-reports
           path: |
@@ -79,24 +89,28 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Setup Java JDK
-        uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6
-        with:
-          java-version: 26
-          distribution: 'corretto'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4
-        with:
-            packages: ''
-
       - name: Checkout Repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: trexx/actions/.github/actions/checkout@main
         with:
           submodules: recursive
 
       - name: Fetch version tags
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
+
+      # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
+      # Gradle finds a match instead of downloading a second one. Needs the checkout above.
+      #
+      # ccache: Gradle's build cache cannot hold the ndk-build tasks, so without it all 668 native
+      # compiles (release and debug, both ABIs) start from scratch on every run. Measured locally
+      # with the settings setup-android exports: 133-180 s cold, 10 s warm with every compile a
+      # hit, 23 MB of cache, and all twelve .so files byte-identical to a build without ccache.
+      # Pull requests read main's cache and save none of their own.
+      - name: Set up Android build
+        uses: trexx/actions/.github/actions/setup-android@main
+        with:
+          packages: ''
+          ccache: 'true'
 
       # NB: assembleRelease, not assembleNonRoot. The nonRoot task came from a fork lineage
       # that defined a product flavour of that name; this project has no flavours, so that
@@ -116,9 +130,23 @@ jobs:
       # connectedCheck is deliberately absent: it runs instrumented tests against a connected
       # device and the runner has none, so it can only fail or no-op.
       - name: Build Moonlight
-        uses: burrunan/gradle-cache-action@404534c34a2faa40430357a3183522a845b04f3b # v3
-        with:
-          arguments: assembleRelease assembleDebug lintRelease lintDebug
+        run: ./gradlew assembleRelease assembleDebug lintRelease lintDebug
+
+      # The hit rate is the whole point of the cache, so it goes in the run summary: a run near
+      # 0% after a warm one means the key, the compiler check or a flag that varies per run has
+      # broken it. Runs even when the build fails, which is when it is most useful to know.
+      # Keyed on NDK_CCACHE, which setup-android exports only once ccache is set up, so a
+      # setup-android without the input (before trexx/actions#147) skips this instead of failing.
+      - name: Report ccache statistics
+        if: always() && env.NDK_CCACHE != ''
+        run: |
+          {
+            echo "## ccache"
+            echo
+            echo '```'
+            ccache --show-stats
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Measured on the unsigned APK, before zipalign and signing. Those steps depend on a
       # secret and on the runner's build-tools version, so including them would put noise
@@ -136,13 +164,13 @@ jobs:
 
       # Best effort: a first run, a deleted artifact or an expired retention window all just
       # mean there is no baseline to compare against, which is not a reason to fail the build.
-      - name: Fetch baseline metrics from master
+      - name: Fetch baseline metrics from main
         if: github.event_name == 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id=$(gh run list --workflow build.yml --branch master --status success \
+          run_id=$(gh run list --workflow build.yml --branch main --status success \
             --limit 1 --json databaseId --jq '.[0].databaseId')
           if [ -n "$run_id" ]; then
             gh run download "$run_id" --name apk-metrics --dir baseline
@@ -157,8 +185,8 @@ jobs:
             if [ -f baseline/apk-metrics.json ]; then
               python3 scripts/apk-metrics.py compare baseline/apk-metrics.json apk-metrics.json
             else
-              echo "No master baseline available yet, so this run reports absolute numbers only."
-              echo "A baseline is recorded on the next push to master."
+              echo "No main baseline available yet, so this run reports absolute numbers only."
+              echo "A baseline is recorded on the next push to main."
               echo
               echo '```json'
               cat apk-metrics.json
@@ -167,7 +195,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK metrics
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: trexx/actions/.github/actions/upload-artifact@main
         with:
           name: apk-metrics
           path: apk-metrics.json
@@ -180,7 +208,12 @@ jobs:
         run: echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)" >> "$GITHUB_ENV"
 
       - name: Decode Keystore
-        run: echo "${{ secrets.KEYSTORE }}" | base64 -d > /tmp/debug.keystore
+        id: keystore
+        uses: trexx/actions/.github/actions/decode-keystore@main
+        with:
+          keystore_base64: ${{ secrets.KEYSTORE }}
+          required: 'true'
+          filename: debug.keystore
 
       - name: Align and sign release APK
         run: |
@@ -188,7 +221,7 @@ jobs:
             ./app/build/outputs/apk/release/app-release-unsigned.apk \
             ./app/build/outputs/apk/release/app-release-aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
-            --ks /tmp/debug.keystore \
+            --ks "${{ steps.keystore.outputs.path }}" \
             --ks-pass pass:android \
             --key-pass pass:android \
             --ks-key-alias androiddebugkey \
@@ -196,7 +229,7 @@ jobs:
             ./app/build/outputs/apk/release/app-release-aligned.apk
 
       - name: Upload Signed APK
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: trexx/actions/.github/actions/upload-artifact@main
         with:
           name: moonlight-android.apk
           path: ./app/build/outputs/apk/release/app-release-debugsigned.apk
@@ -215,7 +248,7 @@ jobs:
             ./app/build/outputs/apk/debug/app-debug.apk \
             ./app/build/outputs/apk/debug/app-debug-aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
-            --ks /tmp/debug.keystore \
+            --ks "${{ steps.keystore.outputs.path }}" \
             --ks-pass pass:android \
             --key-pass pass:android \
             --ks-key-alias androiddebugkey \
@@ -223,7 +256,7 @@ jobs:
             ./app/build/outputs/apk/debug/app-debug-aligned.apk
 
       - name: Upload Debug APK
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: trexx/actions/.github/actions/upload-artifact@main
         with:
           name: moonlight-android-debug.apk
           path: ./app/build/outputs/apk/debug/app-debug-signed.apk

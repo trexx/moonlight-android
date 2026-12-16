@@ -12,7 +12,7 @@
   navigates. The ground colour comes from the theme's windowBackground; painting it here as well
   would be overdraw over the whole screen.
 
-  The build label is a string build.gradle generates per build type, like app_label. It sits
+  The build label is a string app/build.gradle.kts generates per build type, like app_label. It sits
   outside the fragment so it reads the same on every sub-screen, and a plain TextView is not
   focusable, so the d-pad never lands on it.
 -->

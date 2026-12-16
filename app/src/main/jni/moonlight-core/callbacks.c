@@ -105,6 +105,15 @@ JNIEnv* GetThreadEnv(void) {
     return env;
 }
 
+// Installed once, from MoonBridge_init() below, rather than per connection - see the comment there.
+// Callable from any library thread, concurrently, and before or between streams.
+static void BridgeClLogMessage(const char* format, ...) {
+    va_list va;
+    va_start(va, format);
+    __android_log_vprint(ANDROID_LOG_INFO, "moonlight-common-c", format, va);
+    va_end(va);
+}
+
 JNIEXPORT void JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     (*env)->GetJavaVM(env, &JVM);
@@ -139,6 +148,15 @@ Java_com_limelight_nvstream_jni_MoonBridge_init(JNIEnv *env, jclass clazz) {
     BridgeClRumbleTriggersMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClRumbleTriggers", "(SSS)V");
     BridgeClSetMotionEventStateMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetMotionEventState", "(SBS)V");
     BridgeClSetControllerLEDMethod = (*env)->GetStaticMethodID(env, clazz, "bridgeClSetControllerLED", "(SBBB)V");
+
+    // moonlight-common-c takes its logger globally rather than per connection since upstream
+    // ec96ea0, so that messages logged before LiStartConnection() have somewhere to go. Unset, it
+    // prints to stdout, which is /dev/null for an Android app - every Limelog line, including the
+    // decrypt and disconnect messages HARDWARE_TESTING.md tells you to grep for, would vanish.
+    // The setter must not race any other library call. This runs from MoonBridge's static
+    // initialiser, which the JVM guarantees completes before any other MoonBridge method can
+    // run, so nothing in the library can be live yet.
+    LiSetLoggingCallback(BridgeClLogMessage);
 }
 
 int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags) {
@@ -512,13 +530,6 @@ void BridgeClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, u
     }
 }
 
-void BridgeClLogMessage(const char* format, ...) {
-    va_list va;
-    va_start(va, format);
-    __android_log_vprint(ANDROID_LOG_INFO, "moonlight-common-c", format, va);
-    va_end(va);
-}
-
 static DECODER_RENDERER_CALLBACKS BridgeVideoRendererCallbacks = {
         .setup = BridgeDrSetup,
         .start = BridgeDrStart,
@@ -542,7 +553,6 @@ static CONNECTION_LISTENER_CALLBACKS BridgeConnListenerCallbacks = {
         .stageFailed = BridgeClStageFailed,
         .connectionStarted = BridgeClConnectionStarted,
         .connectionTerminated = BridgeClConnectionTerminated,
-        .logMessage = BridgeClLogMessage,
         .rumble = BridgeClRumble,
         .connectionStatusUpdate = BridgeClConnectionStatusUpdate,
         .setHdrMode = BridgeClSetHdrMode,

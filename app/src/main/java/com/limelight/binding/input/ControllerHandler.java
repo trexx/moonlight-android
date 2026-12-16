@@ -514,9 +514,14 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * <p>Built-in buttons are always player 0 — they belong to the device the user is holding.
      * External pads take the lowest free number when multi-controller mode is on, and otherwise
      * all share player 0 so that any pad drives the same host controller.
+     *
+     * <p>Once assigned, this is also where an arrival the host could not take yet is retried.
      */
     private void assignControllerNumberIfNeeded(GenericControllerContext context) {
         if (context.assignedControllerNumber) {
+            if (context.arrivalPending) {
+                reportControllerArrival(context);
+            }
             return;
         }
 
@@ -615,25 +620,47 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         LimeLog.info("Assigned as controller "+context.controllerNumber);
         context.assignedControllerNumber = true;
 
-        // Report attributes of this new controller to the host
-        context.sendControllerArrival();
-
         if (context instanceof UsbDeviceContext usbContext) {
             // The game menu names a pad by this number, and holds only the controller
             usbContext.device.setPlayerNumber(context.controllerNumber);
+        }
 
-            // A GIP pad's first status packet usually lands before its first input report, which
-            // is what brought us here, so its battery was cached rather than sent - see
-            // reportControllerBattery. Now that the pad has a number, hand it on.
-            if (usbContext.hasBatteryReading) {
-                publishBattery(usbContext, usbContext.batteryState, usbContext.batteryPercentage);
-            }
+        // Report attributes of this new controller to the host
+        reportControllerArrival(context);
+    }
+
+    /**
+     * Sends the arrival, and leaves it pending to be retried with the controller's next input if
+     * the host could not be told yet.
+     *
+     * <p>A controller is assigned on its first input, which can come before the stream is up: the
+     * USB driver service starts from {@code Game.onCreate()}, long before the connection, and a Pro
+     * Controller reports ~120 times a second from the moment it is claimed. The arrival then fails
+     * with -2 (input stream not initialised), and with nothing to retry it the host saw a plain
+     * default pad for the whole session — no gyro, touchpad, LED or real type. Retrying from the
+     * input path rather than from {@code connectionStarted()} keeps the order the host depends on:
+     * the arrival goes out on the same thread immediately before the packet that follows it, so a
+     * gamepad packet cannot reach Sunshine first and lock in the default type.
+     */
+    private void reportControllerArrival(GenericControllerContext context) {
+        ArrivalRetry.Outcome outcome =
+                ArrivalRetry.outcome(context.arrivalPending, context.sendControllerArrival());
+        context.arrivalPending = outcome.pending;
+
+        // ArrivalRetry only asks for a line on the two transitions: a pending arrival is retried
+        // on every report, ~120 Hz for a Pro Controller, so a line per attempt would flood logcat
+        // until the stream is up.
+        if (outcome.shouldLog) {
+            LimeLog.info("Controller "+context.controllerNumber+(outcome.pending
+                    ? " arrival deferred until the host can take it"
+                    : " arrival sent after retry"));
         }
     }
 
     /**
      * Reports a controller's battery to the host and to the in-game menu's label together, so the
-     * two never disagree about a pad.
+     * two never disagree about a pad. Only for a controller the host knows, so only once its
+     * arrival has gone out - see {@link ArrivalRetry#hostKnows}.
      */
     private void publishBattery(GenericControllerContext context, byte state, byte percentage) {
         conn.sendControllerBatteryEvent((byte) context.controllerNumber, state, percentage);
@@ -800,8 +827,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             context.vibratorManager = dev.getVibratorManager();
             context.quadVibrators = false;
         }
-        else if (dev.getVibrator().hasVibrator()) {
-            context.vibrator = dev.getVibrator();
+        else {
+            Vibrator vibrator = inputDeviceVibrator(dev);
+            if (vibrator.hasVibrator()) {
+                context.vibrator = vibrator;
+            }
         }
 
         // On Android 12, we can try to use the InputDevice's sensors. This may not work if the
@@ -2120,7 +2150,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 AudioAttributes audioAttributes = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
                         .build();
-                vibrator.vibrate(effect, audioAttributes);
+                vibrateBelowApi33(vibrator, effect, audioAttributes);
             }
             return;
         }
@@ -2140,8 +2170,44 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             AudioAttributes audioAttributes = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .build();
-            vibrator.vibrate(new long[]{0, onTime, offTime}, 0, audioAttributes);
+            vibrateBelowApi33(vibrator, new long[]{0, onTime, offTime}, 0, audioAttributes);
         }
+    }
+
+    /**
+     * {@code InputDevice.getVibrator()}: every motor of the device as one {@code Vibrator}.
+     *
+     * <p>Deprecated in API 31 for {@code getVibratorManager()}, which the Shield (API 30) does not
+     * have. The Homatics reaches this too, for a pad whose motors are not amplitude-controlled;
+     * whether {@code getVibratorManager().getDefaultVibrator()} drives the same motors the same way
+     * has not been checked on the box, and rumble feel is not something to change blind.
+     */
+    @SuppressWarnings("deprecation")
+    private static Vibrator inputDeviceVibrator(InputDevice dev) {
+        return dev.getVibrator();
+    }
+
+    /**
+     * The one-shot rumble path below API 33, which is the Shield. The {@code VibrationAttributes}
+     * overload that replaces it is API 33, so this {@code AudioAttributes} one, deprecated in 33,
+     * is the only way to tag the vibration as game audio on API 30.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, VibrationEffect effect,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(effect, attributes);
+    }
+
+    /**
+     * The repeating PWM pattern below API 33. This overload has been deprecated since API 26, and
+     * the framework turns it into a waveform effect itself, with its own error handling around the
+     * conversion. It is kept rather than rewritten so the Shield's rumble path stays exactly what
+     * it was.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, long[] pattern, int repeat,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(pattern, repeat, attributes);
     }
 
     /**
@@ -2958,11 +3024,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     /**
      * {@inheritDoc} Battery state from a controller driven by our own USB drivers.
      *
-     * <p>Held back until the pad has a player number. A USB pad is numbered on its first input
-     * report, and a GIP pad's first status packet usually arrives before that, so this used to
-     * reach the host as player 0 whatever slot the pad went on to take. The reading is cached on
-     * the context instead and sent by {@link #assignControllerNumberIfNeeded} once the number is
-     * known; anything after that goes straight through to the host and the menu's label.
+     * <p>Held back until the host knows the pad. A USB pad is numbered on its first input report,
+     * and a GIP pad's first status packet usually arrives before that, so this used to reach the
+     * host as player 0 whatever slot the pad went on to take. And a pad numbered before the stream
+     * is up has its arrival retried until the host can take it, during which a battery event fails
+     * just as the arrival does, and since the driver reports only changes, the host then heard
+     * nothing until the level next moved. The reading is cached on the context instead, and
+     * {@link UsbDeviceContext#sendControllerArrival} sends it once the arrival has gone out, as
+     * {@code InputDeviceContext} starts its battery monitor there. Anything after that goes
+     * straight through to the host and the menu's label.
      */
     @Override
     public void reportControllerBattery(int controllerId, byte batteryState, byte batteryPercentage) {
@@ -2979,7 +3049,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         context.batteryPercentage = batteryPercentage;
         context.hasBatteryReading = true;
 
-        if (context.assignedControllerNumber) {
+        if (ArrivalRetry.hostKnows(context.assignedControllerNumber, context.arrivalPending)) {
             publishBattery(context, batteryState, batteryPercentage);
         }
     }
@@ -3038,6 +3108,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         public boolean assignedControllerNumber;
         public boolean reservedControllerNumber;
+        /** Assigned, but the host has not been sent the arrival yet; see reportControllerArrival() */
+        public boolean arrivalPending;
         public short controllerNumber;
 
         public int inputMap = 0;
@@ -3115,7 +3187,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
         }
 
-        public void sendControllerArrival() {}
+        /** @return false if the host could not be told, so the arrival should be retried */
+        public boolean sendControllerArrival() {
+            return true;
+        }
     }
 
     /**
@@ -3235,38 +3310,57 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
          * different set of lights, and opening a session for one that no longer has an
          * RGB-controllable light is what took the app down. Building the request first means the
          * session is only opened once there is something to put in it.
+         *
+         * <p>Re-enumerating narrows that race; it does not close it. The device can still go away
+         * between the enumeration and the request, and every call here is a binder transaction that
+         * system_server answers with a RuntimeException when it does. This runs on a Looper thread
+         * of our own, where an uncaught exception kills the process, so a light bar - which is
+         * cosmetic - could end the stream. Failures are therefore swallowed (upstream 51fc9c2b).
+         * Only the first one per device is logged: a game fading the light bar sends updates
+         * faster than a person can read, and a dead session fails every one of them.
          */
         public final Runnable setLedStateRunnable = new Runnable() {
             @TargetApi(31)
             @Override
             public void run() {
-                LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
+                try {
+                    LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
 
-                // Set the RGB value for each RGB-controllable LED on the device
-                boolean hasRgbLight = false;
-                LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
-                for (Light light : inputDevice.getLightsManager().getLights()) {
-                    if (light.hasRgbControl()) {
-                        lightsRequestBuilder.addLight(light, lightState);
-                        hasRgbLight = true;
+                    // Set the RGB value for each RGB-controllable LED on the device
+                    boolean hasRgbLight = false;
+                    LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
+                    for (Light light : inputDevice.getLightsManager().getLights()) {
+                        if (light.hasRgbControl()) {
+                            lightsRequestBuilder.addLight(light, lightState);
+                            hasRgbLight = true;
+                        }
+                    }
+
+                    if (!hasRgbLight) {
+                        return;
+                    }
+
+                    // Create a new light session if one doesn't already exist
+                    if (lightsSession == null) {
+                        // Logged once per device rather than per colour change, so the log says whether
+                        // the path is live on a box without spamming it while a game fades the light bar.
+                        LimeLog.info("Opening LightsSession for controller: " + name);
+                        lightsSession = inputDevice.getLightsManager().openSession();
+                    }
+
+                    lightsSession.requestLights(lightsRequestBuilder.build());
+                } catch (RuntimeException e) {
+                    if (!ledFailureLogged) {
+                        ledFailureLogged = true;
+                        LimeLog.warning("Failed to update LED for controller " + name + ": " + e);
                     }
                 }
-
-                if (!hasRgbLight) {
-                    return;
-                }
-
-                // Create a new light session if one doesn't already exist
-                if (lightsSession == null) {
-                    // Logged once per device rather than per colour change, so the log says whether
-                    // the path is live on a box without spamming it while a game fades the light bar.
-                    LimeLog.info("Opening LightsSession for controller: " + name);
-                    lightsSession = inputDevice.getLightsManager().openSession();
-                }
-
-                lightsSession.requestLights(lightsRequestBuilder.build());
             }
         };
+
+        // Whether setLedStateRunnable has already logged a failure for this device. Only touched
+        // from the background thread that runs it, so it needs no synchronisation.
+        private boolean ledFailureLogged;
 
         @Override
         public void destroy() {
@@ -3307,7 +3401,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         @Override
-        public void sendControllerArrival() {
+        public boolean sendControllerArrival() {
             byte type;
             switch (inputDevice.getVendorId()) {
                 case 0x045e: // Microsoft
@@ -3428,11 +3522,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
             }
 
-            conn.sendControllerArrivalEvent((byte)controllerNumber, getActiveControllerMask(),
-                    reportedType, supportedButtonFlags, capabilities);
+            if (conn.sendControllerArrivalEvent((byte)controllerNumber, getActiveControllerMask(),
+                    reportedType, supportedButtonFlags, capabilities) != 0) {
+                return false;
+            }
 
-            // After reporting arrival to the host, send initial battery state and begin monitoring
+            // After reporting arrival to the host, send initial battery state and begin monitoring.
+            // Not before: a battery event the host cannot take yet would be recorded as reported.
             backgroundThreadHandler.post(batteryStateUpdateRunnable);
+            return true;
         }
 
         public void migrateContext(InputDeviceContext oldContext) {
@@ -3453,9 +3551,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             // Copy over existing controller number state
             this.assignedControllerNumber = oldContext.assignedControllerNumber;
             this.reservedControllerNumber = oldContext.reservedControllerNumber;
+            this.arrivalPending = oldContext.arrivalPending;
             this.controllerNumber = oldContext.controllerNumber;
 
-            // Copy state initialized in reportControllerArrival()
+            // Copy state initialized in sendControllerArrival()
             this.needsClickpadEmulation = oldContext.needsClickpadEmulation;
 
             // Re-enable sensors on the new context
@@ -3512,10 +3611,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     class UsbDeviceContext extends GenericControllerContext {
         public AbstractController device;
 
-        // The last battery the driver reported, in Moonlight's units, kept until the pad has a
-        // player number to report it under. Written by reportControllerBattery and read by
-        // assignControllerNumberIfNeeded, both on this device's own driver thread - the same
-        // thread reportControllerState arrives on - so no volatile, and no lock.
+        // The last battery the driver reported, in Moonlight's units, kept until the host knows the
+        // pad. Written by reportControllerBattery and read by sendControllerArrival, both on this
+        // device's own driver thread - the same thread reportControllerState arrives on, and
+        // through it every arrival attempt - so no volatile, and no lock.
         public byte batteryState;
         public byte batteryPercentage;
         public boolean hasBatteryReading;
@@ -3528,9 +3627,19 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         @Override
-        public void sendControllerArrival() {
-            conn.sendControllerArrivalEvent((byte)controllerNumber, getActiveControllerMask(),
-                    device.getType(), device.getSupportedButtonFlags(), device.getCapabilities());
+        public boolean sendControllerArrival() {
+            if (conn.sendControllerArrivalEvent((byte)controllerNumber, getActiveControllerMask(),
+                    device.getType(), device.getSupportedButtonFlags(), device.getCapabilities()) != 0) {
+                return false;
+            }
+
+            // The battery the driver reported while the host could not take it yet. Sent after
+            // the arrival rather than with the first report, so the host has the pad before its
+            // battery; see reportControllerBattery.
+            if (hasBatteryReading) {
+                publishBattery(this, batteryState, batteryPercentage);
+            }
+            return true;
         }
     }
 }

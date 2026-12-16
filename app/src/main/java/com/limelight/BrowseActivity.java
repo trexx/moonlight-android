@@ -48,7 +48,6 @@ import android.opengl.GLSurfaceView;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.preference.PreferenceManager;
 import android.transition.ChangeBounds;
 import android.transition.TransitionManager;
 import android.util.TypedValue;
@@ -144,19 +143,16 @@ public class BrowseActivity extends Activity {
                     ((ComputerManagerService.ComputerManagerBinder)binder);
 
             // Wait in a separate thread to avoid stalling the UI
-            new Thread() {
-                @Override
-                public void run() {
-                    // Now make the binder visible
-                    managerBinder = localBinder;
+            new Thread(() -> {
+                // Now make the binder visible
+                managerBinder = localBinder;
 
-                    // Start updates
-                    startComputerUpdates();
+                // Start updates
+                startComputerUpdates();
 
-                    // Force a keypair to be generated early to avoid discovery delays
-                    new AndroidCryptoProvider(BrowseActivity.this).getClientCertificate();
-                }
-            }.start();
+                // Force a keypair to be generated early to avoid discovery delays
+                new AndroidCryptoProvider(BrowseActivity.this).getClientCertificate();
+            }).start();
         }
 
         public void onServiceDisconnected(ComponentName className) {
@@ -192,12 +188,7 @@ public class BrowseActivity extends Activity {
 
                     LimeLog.info("Fetched GL Renderer: " + glPrefs.glRenderer);
 
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            completeOnCreate();
-                        }
-                    });
+                    runOnUiThread(() -> completeOnCreate());
                 }
 
                 @Override
@@ -255,9 +246,6 @@ public class BrowseActivity extends Activity {
             setShouldDockBigOverlays(false);
         }
 
-        // Set default preferences if we've never been run
-        PreferenceManager.setDefaultValues(this, R.xml.preferences, false);
-
         navRail = findViewById(R.id.navRail);
         hostBand = findViewById(R.id.hostBand);
         appGrid = findViewById(R.id.appGrid);
@@ -283,18 +271,10 @@ public class BrowseActivity extends Activity {
      * so a rail item that only moved focus there was a third way to do nothing new.
      */
     private void buildRail() {
-        addRailItem(R.drawable.ic_add, R.string.rail_add_pc, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(BrowseActivity.this, AddComputerManually.class));
-            }
-        });
-        addRailItem(R.drawable.ic_settings, R.string.title_settings, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                startActivity(new Intent(BrowseActivity.this, StreamSettings.class));
-            }
-        });
+        addRailItem(R.drawable.ic_add, R.string.rail_add_pc,
+                v -> startActivity(new Intent(this, AddComputerManually.class)));
+        addRailItem(R.drawable.ic_settings, R.string.title_settings,
+                v -> startActivity(new Intent(this, StreamSettings.class)));
     }
 
     private void addRailItem(int iconRes, int labelRes, View.OnClickListener onClick) {
@@ -307,20 +287,9 @@ public class BrowseActivity extends Activity {
         // to describe the item to a screen reader.
         item.setContentDescription(getResources().getString(labelRes));
         item.setOnClickListener(onClick);
-        item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                // Posted rather than acted on directly: between focus leaving one rail item and
-                // arriving at the next, neither has it and the rail would collapse and expand
-                // again on every step down it.
-                v.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        updateRailWidth();
-                    }
-                });
-            }
-        });
+        // Posted rather than acted on directly: between focus leaving one rail item and arriving at
+        // the next, neither has it and the rail would collapse and expand again on every step down it.
+        item.setOnFocusChangeListener((v, hasFocus) -> v.post(this::updateRailWidth));
 
         navRail.addView(item);
     }
@@ -410,13 +379,10 @@ public class BrowseActivity extends Activity {
         View tile = LayoutInflater.from(this).inflate(R.layout.host_tile, hostBand, false);
         tile.setTag(details.uuid);
 
-        tile.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ComputerDetails current = hostForTile(v);
-                if (current != null) {
-                    onHostClicked(current);
-                }
+        tile.setOnClickListener(v -> {
+            ComputerDetails current = hostForTile(v);
+            if (current != null) {
+                onHostClicked(current);
             }
         });
 
@@ -425,17 +391,14 @@ public class BrowseActivity extends Activity {
         // so a tile long-pressed with a mouse and one long-pressed with the d-pad produced two
         // different-looking menus - and neither matched the app grid's. Raising the menu ourselves
         // means one presentation whatever the input device. See MenuDialog.
-        tile.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                ComputerDetails current = hostForTile(v);
-                if (current == null) {
-                    return false;
-                }
-
-                showHostMenu(current);
-                return true;
+        tile.setOnLongClickListener(v -> {
+            ComputerDetails current = hostForTile(v);
+            if (current == null) {
+                return false;
             }
+
+            showHostMenu(current);
+            return true;
         });
 
         return tile;
@@ -521,28 +484,25 @@ public class BrowseActivity extends Activity {
     // ------------------------------------------------------------------------------------------
 
     private void wireAppGrid() {
-        appGrid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
-            @Override
-            public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                AppObject app = (AppObject) appGridAdapter.getItem(position);
-                ComputerDetails computer = browseState.getSelected();
-                if (computer == null) {
-                    return;
-                }
+        appGrid.setOnItemClickListener((parent, view, position, id) -> {
+            AppObject app = (AppObject) appGridAdapter.getItem(position);
+            ComputerDetails computer = browseState.getSelected();
+            if (computer == null) {
+                return;
+            }
 
-                // Only open the menu if something is running, otherwise start it.
-                // Tapping the app that is already running just resumes it, if the user
-                // opted out of the confirmation.
-                if (lastRunningAppId != 0) {
-                    if (lastRunningAppId == app.app.getAppId() &&
-                            PreferenceConfiguration.readPreferences(BrowseActivity.this).resumeWithoutConfirm) {
-                        ServerHelper.doStart(BrowseActivity.this, app.app, computer, managerBinder);
-                    } else {
-                        showAppMenu(app, view);
-                    }
+            // Only open the menu if something is running, otherwise start it.
+            // Tapping the app that is already running just resumes it, if the user
+            // opted out of the confirmation.
+            if (lastRunningAppId != 0) {
+                if (lastRunningAppId == app.app.getAppId() &&
+                        PreferenceConfiguration.readPreferences(this).resumeWithoutConfirm) {
+                    ServerHelper.doStart(this, app.app, computer, managerBinder);
                 } else {
-                    ServerHelper.doStart(BrowseActivity.this, app.app, computer, managerBinder);
+                    showAppMenu(app, view);
                 }
+            } else {
+                ServerHelper.doStart(this, app.app, computer, managerBinder);
             }
         });
 
@@ -564,12 +524,9 @@ public class BrowseActivity extends Activity {
 
         // Focus leaving the grid entirely leaves its selection intact, so the lifted tile would
         // stay raised with no ring on it.
-        appGrid.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                if (!hasFocus) {
-                    liftTile(null);
-                }
+        appGrid.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                liftTile(null);
             }
         });
 
@@ -577,16 +534,13 @@ public class BrowseActivity extends Activity {
         // AbsListView from raising its own context menu - which it renders as a popup anchored to
         // the press when the press carried coordinates and as a dialog when it did not, so the
         // grid and the host band disagreed with each other and with themselves. See MenuDialog.
-        appGrid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
-            @Override
-            public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
-                if (appGridAdapter == null || browseState.getSelected() == null) {
-                    return false;
-                }
-
-                showAppMenu((AppObject) appGridAdapter.getItem(position), view);
-                return true;
+        appGrid.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (appGridAdapter == null || browseState.getSelected() == null) {
+                return false;
             }
+
+            showAppMenu((AppObject) appGridAdapter.getItem(position), view);
+            return true;
         });
     }
 
@@ -816,7 +770,9 @@ public class BrowseActivity extends Activity {
                     return;
                 }
 
-                // Add a launcher shortcut for this PC (off the main thread to prevent ANRs)
+                // Add a launcher shortcut for this PC. This usually runs on a polling thread, but
+                // startPolling() delivers the first report for every host synchronously on the UI
+                // thread; ShortcutHelper does the IPC on its own thread either way.
                 if (details.pairState == PairState.PAIRED) {
                     shortcutHelper.createAppViewShortcutForOnlineHost(details);
                 }
@@ -824,12 +780,7 @@ public class BrowseActivity extends Activity {
                 final String rawAppList = details.rawAppList;
                 final boolean isSelected = details.uuid.equalsIgnoreCase(browseState.getSelectedUuid());
 
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        onHostUpdated(details, isSelected, rawAppList);
-                    }
-                });
+                runOnUiThread(() -> onHostUpdated(details, isSelected, rawAppList));
             }
         });
         runningPolling = true;
@@ -1222,9 +1173,9 @@ public class BrowseActivity extends Activity {
     }
 
     private void createShortcut(AppObject app, ComputerDetails computer, Bitmap boxArt) {
-        if (!shortcutHelper.createPinnedGameShortcut(computer, app.app, boxArt)) {
-            Toast.makeText(this, getString(R.string.unable_to_pin_shortcut), Toast.LENGTH_LONG).show();
-        }
+        shortcutHelper.createPinnedGameShortcut(computer, app.app, boxArt,
+                () -> Toast.makeText(this, getString(R.string.unable_to_pin_shortcut),
+                        Toast.LENGTH_LONG).show());
     }
 
     // ------------------------------------------------------------------------------------------

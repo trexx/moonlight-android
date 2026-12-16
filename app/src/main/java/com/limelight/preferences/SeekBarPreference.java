@@ -7,7 +7,6 @@ import android.preference.DialogPreference;
 import android.util.AttributeSet;
 import android.view.Gravity;
 import android.view.View;
-import android.view.View.OnClickListener;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
@@ -23,7 +22,12 @@ import java.util.Locale;
  *
  * <p>Custom rather than the platform's because these sliders need a minimum as well as a maximum
  * (the deadzone setting goes negative, for compensation) and a step size other than one.
+ *
+ * <p>{@code DialogPreference} is part of {@code android.preference}, deprecated in API 29 but
+ * still in the platform at API 37, which the settings screen keeps by choice; see
+ * {@link StreamSettings} for why. The class-level suppression covers that family only.
  */
+@SuppressWarnings("deprecation")
 public class SeekBarPreference extends DialogPreference
 {
     private static final String ANDROID_SCHEMA_URL = "http://schemas.android.com/apk/res/android";
@@ -199,23 +203,26 @@ public class SeekBarPreference extends DialogPreference
         return currentValue;
     }
 
-    /** {@inheritDoc} Also wires d-pad and keyboard stepping, for TV devices with no touchscreen. */
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Takes over the OK button so that it saves the slider's value. There is no
+     * {@code onDialogClosed()} override here, so without this OK would close the dialog and keep
+     * nothing. D-pad and keyboard stepping are set up in {@link #onBindDialogView(View)}.
+     */
     @Override
     public void showDialog(Bundle state) {
         super.showDialog(state);
 
         Button positiveButton = ((AlertDialog) getDialog()).getButton(AlertDialog.BUTTON_POSITIVE);
-        positiveButton.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                if (shouldPersist()) {
-                    currentValue = seekBar.getProgress() + progressOffset;
-                    persistInt(currentValue);
-                    callChangeListener(currentValue);
-                }
-
-                getDialog().dismiss();
+        positiveButton.setOnClickListener(view -> {
+            if (shouldPersist()) {
+                currentValue = seekBar.getProgress() + progressOffset;
+                persistInt(currentValue);
+                callChangeListener(currentValue);
             }
+
+            getDialog().dismiss();
         });
     }
 }
