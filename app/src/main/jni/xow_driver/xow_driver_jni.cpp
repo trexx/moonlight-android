@@ -26,7 +26,10 @@ namespace
      * It also fails where the failure is legible. A Java declaration that drifts from its native
      * counterpart is rejected at System.loadLibrary(), naming the method; under name mangling the
      * same mistake surfaces as an UnsatisfiedLinkError at the first call, which for the audio and
-     * rumble entry points means mid-stream.
+     * rumble entry points means mid-stream. Legible is still on a device, though, and it takes the
+     * whole driver down: JniExportsTest compares the tables below with the Java declarations, so
+     * a drift fails the unit tests instead. Keep the tables and bind() calls in their current
+     * shape, which is what it parses.
      */
     constexpr const char *DONGLE_CLASS = "com/limelight/binding/input/driver/XboxWirelessDongle";
     constexpr const char *CONTROLLER_CLASS = "com/limelight/binding/input/driver/GipController";

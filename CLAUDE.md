@@ -160,8 +160,10 @@ Robolectric:
 `SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
 compares moonlight-core's C glue with the Java `native` declarations, and checks the xow driver's
-`JNI_OnLoad`. Both native libraries are built with `-fvisibility=hidden`, so a JNI function without
-`JNIEXPORT` still builds, then throws `UnsatisfiedLinkError` on its first call.
+`JNI_OnLoad` and its `RegisterNatives` tables, names and descriptors, against the driver classes.
+Both native libraries are built with `-fvisibility=hidden`, so a JNI function without `JNIEXPORT`
+still builds, then throws `UnsatisfiedLinkError` on its first call. A table entry that drifts from
+its Java declaration fails the whole xow load, and a missing one fails on the first call.
 `app/build.gradle.kts` declares both source sets as test inputs. Without that, the guards would stay
 up to date across an XML or C edit and silently not run.
 
