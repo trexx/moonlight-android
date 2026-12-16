@@ -145,9 +145,12 @@ Robolectric:
   that display them.
 - `ControllerLedColor` — was already pure.
 
-`SettingsTreeTest` is the one test with no class behind it: it parses `res/xml` from the source
-tree to guard the settings tree's shape. `app/build.gradle` therefore declares that directory as a
-test input, or the guard would stay up to date across a preference XML edit and silently not run.
+`SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
+source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
+compares moonlight-core's C glue with the Java `native` declarations, and checks the xow driver's
+`JNI_OnLoad`. Both native libraries are built with `-fvisibility=hidden`, so a JNI function without
+`JNIEXPORT` still builds, then throws `UnsatisfiedLinkError` on its first call. `app/build.gradle` declares both source sets as test
+inputs. Without that, the guards would stay up to date across an XML or C edit and silently not run.
 
 `LimeLog` is backed by `android.util.Log`, so it is **not** safe to call from code under test: JVM
 tests run against a stubbed `android.jar` whose methods throw `RuntimeException` unless
@@ -234,7 +237,7 @@ The Shield TV sitting at API 30 is why `minSdk` is 30, and it means **an API-gat
 reaches only one of the two devices**. State which when you add one: `PerformanceHintManager`
 (API 31) is the existing example — it helps the Homatics and does nothing on the Shield.
 
-- `minSdk 30`, `compileSdk 37`, `targetSdk 34`.
+- `minSdk 30`, `compileSdk 37.2` (`compileSdk = 37` plus `compileSdkMinor = 2`), `targetSdk 34`.
 - `targetSdk` is **deliberately** behind `compileSdk`: API 35 force-enables edge-to-edge and
   changes insets handling, which collides with `Game`'s immersive-mode code for no benefit to a
   fullscreen streaming client. Do not "fix" this.
@@ -284,5 +287,15 @@ that is its own commit.
 Renovate manages `gradle`, `gradle-wrapper` and `github-actions` updates and opens its own PRs. Do
 not hand-bump routinely — let Renovate propose it so CI validates the change in isolation. Major
 version bumps of the test framework or build plugins in particular belong in their own PR.
+
+It also proposes the three native submodules (`git-submodules`), but never automerges them, which
+`.github/renovate.json` enforces over the shared preset's digest and minor automerge. A green
+build says only that the patches still apply and the code compiles; the per-packet receive path
+and the crypto need the hardware checks in `HARDWARE_TESTING.md`, and a `moonlight-common-c` bump
+needs the same upstream review as any other. libusb and Mbed TLS follow release tags, which
+Renovate reads from the `branch` line in `.gitmodules`: keep that line equal to the checked-out
+tag when moving either by hand. Mbed TLS is held to the 3.6 LTS line.
+
+The JDK, NDK and `compileSdk` have no Renovate datasource and are bumped by hand.
 
 Do bump by hand when a version is blocking work, and say why in the commit.

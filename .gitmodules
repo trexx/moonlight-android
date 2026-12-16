@@ -8,9 +8,21 @@
 	# submodule commit is still reported. Deliberately not set on libusb or mbedtls, which
 	# carry no patches, so dirt there stays visible.
 	ignore = dirty
+	# No branch: Renovate (git-submodules) proposes upstream's latest master commit. Each bump
+	# needs the upstream review in HARDWARE_TESTING (patches re-cut, JNI checked), so
+	# renovate.json never automerges it.
 [submodule "app/src/main/jni/libusb"]
 	path = app/src/main/jni/libusb
 	url = https://github.com/libusb/libusb.git
+	# Not a branch: the release tag the pointer sits on. Renovate reads it to offer newer
+	# release tags rather than master commits, and rewrites it when it bumps the pointer. Keep
+	# it equal to the checked-out tag. `git submodule update --remote` does not work with a tag
+	# here; move the pointer by checking out a tag instead.
+	branch = v1.0.30
 [submodule "app/src/main/jni/moonlight-core/mbedtls"]
 	path = app/src/main/jni/moonlight-core/mbedtls
 	url = https://github.com/Mbed-TLS/mbedtls.git
+	# The release tag, as for libusb. Mbed TLS tags each release twice (mbedtls-3.6.7 and
+	# v3.6.7, same commit); the v form is the one Renovate parses as semver. renovate.json
+	# holds it on the 3.6 LTS line.
+	branch = v3.6.8

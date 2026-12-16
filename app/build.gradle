@@ -47,10 +47,16 @@ def javaVendor = JvmVendorSpec."${daemonJvm.getProperty('toolchainVendor')}"
 
 android {
     // Pinned so every build produces identical native binaries; the NDK is not source
-    // compatible across major versions.
-    ndkVersion = "29.0.14206865"
+    // compatible across major versions. Renovate does not read this line, so it is bumped by
+    // hand. Keep it on a version the GitHub runner image ships, or every CI build downloads
+    // the NDK first.
+    ndkVersion = "30.0.16248370"
 
+    // Android 17 QPR2 (platform 37.2): the newest stable SDK. It changes only which APIs and
+    // lint checks the compiler sees; runtime behaviour follows targetSdk below. Like the NDK,
+    // Renovate does not move it, and the GitHub runner image ships this platform.
     compileSdk = 37
+    compileSdkMinor = 2
 
     namespace = 'com.limelight'
 
@@ -216,9 +222,16 @@ java {
 // SettingsTreeTest reads res/xml straight from the source tree, which Gradle cannot infer. Without
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.
+//
+// JniExportsTest does the same with moonlight-core's JNI glue and the xow driver's JNI_OnLoad. The Java side needs no entry: its
+// native declarations compile into the classes already on the test classpath.
 tasks.withType(Test).configureEach {
     inputs.dir('src/main/res/xml')
             .withPropertyName('preferenceXml')
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree('src/main/jni/moonlight-core') { include '*.c' },
+            'src/main/jni/xow_driver/xow_driver_jni.cpp')
+            .withPropertyName('jniGlue')
             .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

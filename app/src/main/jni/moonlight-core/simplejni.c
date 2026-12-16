@@ -133,18 +133,26 @@ Java_com_limelight_nvstream_jni_MoonBridge_getPendingAudioDuration(JNIEnv *env, 
 
 // The counters are uint32_t, so they are widened into a jlong array to avoid
 // presenting values above 2^31 as negative during long sessions.
+//
+// Since upstream 541e396 the library keeps the live counters as atomics in an internal struct and
+// copies them into a caller-owned one, rather than handing out a pointer to a struct the receive
+// threads are writing. The copy is a stack struct of a dozen relaxed loads, taken once a second
+// while the perf overlay is visible and once for the end-of-stream summary - off every per-packet
+// and per-frame path - so the race fix costs nothing worth measuring.
+// byteCountReceived (upstream 31e90a8) is deliberately not exported yet: nothing reads it.
 JNIEXPORT jlongArray JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_getRTPAudioStats(JNIEnv *env, jclass clazz) {
-    const RTP_AUDIO_STATS* stats = LiGetRTPAudioStats();
+    RTP_AUDIO_STATS stats;
+    LiGetRTPAudioStats(&stats);
     jlong values[] = {
-            (jlong)stats->packetCountAudio,
-            (jlong)stats->packetCountFec,
-            (jlong)stats->packetCountFecRecovered,
-            (jlong)stats->packetCountFecFailed,
-            (jlong)stats->packetCountOOS,
-            (jlong)stats->packetCountInvalid,
-            (jlong)stats->packetCountFecInvalid,
-            (jlong)stats->packetCountDecryptFailed,
+            (jlong)stats.packetCountAudio,
+            (jlong)stats.packetCountFec,
+            (jlong)stats.packetCountFecRecovered,
+            (jlong)stats.packetCountFecFailed,
+            (jlong)stats.packetCountOOS,
+            (jlong)stats.packetCountInvalid,
+            (jlong)stats.packetCountFecInvalid,
+            (jlong)stats.packetCountDecryptFailed,
     };
 
     jlongArray array = (*env)->NewLongArray(env, sizeof(values) / sizeof(values[0]));
@@ -156,16 +164,17 @@ Java_com_limelight_nvstream_jni_MoonBridge_getRTPAudioStats(JNIEnv *env, jclass 
 
 JNIEXPORT jlongArray JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_getRTPVideoStats(JNIEnv *env, jclass clazz) {
-    const RTP_VIDEO_STATS* stats = LiGetRTPVideoStats();
+    RTP_VIDEO_STATS stats;
+    LiGetRTPVideoStats(&stats);
     jlong values[] = {
-            (jlong)stats->packetCountVideo,
-            (jlong)stats->packetCountFec,
-            (jlong)stats->packetCountFecRecovered,
-            (jlong)stats->packetCountFecFailed,
-            (jlong)stats->packetCountOOS,
-            (jlong)stats->packetCountInvalid,
-            (jlong)stats->packetCountFecInvalid,
-            (jlong)stats->packetCountDecryptFailed,
+            (jlong)stats.packetCountVideo,
+            (jlong)stats.packetCountFec,
+            (jlong)stats.packetCountFecRecovered,
+            (jlong)stats.packetCountFecFailed,
+            (jlong)stats.packetCountOOS,
+            (jlong)stats.packetCountInvalid,
+            (jlong)stats.packetCountFecInvalid,
+            (jlong)stats.packetCountDecryptFailed,
     };
 
     jlongArray array = (*env)->NewLongArray(env, sizeof(values) / sizeof(values[0]));

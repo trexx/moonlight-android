@@ -85,10 +85,17 @@ jobs:
       # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
       # it and app/build.gradle compiles with it. Reading it here keeps CI on the same JDK, so
       # Gradle finds a match instead of downloading a second one. Needs the checkout above.
+      #
+      # ccache: Gradle's build cache cannot hold the ndk-build tasks, so without it all 668 native
+      # compiles (release and debug, both ABIs) start from scratch on every run. Measured locally
+      # with the settings setup-android exports: 133-180 s cold, 10 s warm with every compile a
+      # hit, 23 MB of cache, and all twelve .so files byte-identical to a build without ccache.
+      # Pull requests read main's cache and save none of their own.
       - name: Set up Android build
         uses: trexx/actions/.github/actions/setup-android@main
         with:
           packages: ''
+          ccache: 'true'
 
       # NB: assembleRelease, not assembleNonRoot. The nonRoot task came from a fork lineage
       # that defined a product flavour of that name; this project has no flavours, so that
@@ -109,6 +116,22 @@ jobs:
       # device and the runner has none, so it can only fail or no-op.
       - name: Build Moonlight
         run: ./gradlew assembleRelease assembleDebug lintRelease lintDebug
+
+      # The hit rate is the whole point of the cache, so it goes in the run summary: a run near
+      # 0% after a warm one means the key, the compiler check or a flag that varies per run has
+      # broken it. Runs even when the build fails, which is when it is most useful to know.
+      # Keyed on NDK_CCACHE, which setup-android exports only once ccache is set up, so a
+      # setup-android without the input (before trexx/actions#147) skips this instead of failing.
+      - name: Report ccache statistics
+        if: always() && env.NDK_CCACHE != ''
+        run: |
+          {
+            echo "## ccache"
+            echo
+            echo '```'
+            ccache --show-stats
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Measured on the unsigned APK, before zipalign and signing. Those steps depend on a
       # secret and on the runner's build-tools version, so including them would put noise

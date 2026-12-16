@@ -1422,6 +1422,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /** {@inheritDoc} Forwards a key press to the host unless it is a client shortcut. */
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        // onCreate() returns early, before conn, controllerHandler and keyboardTranslator exist,
+        // when it is handed an invalid app ID - but only after the content view is up and this
+        // listener registered, and finish() does not stop input reaching the window in between.
+        // A key press in that window dereferenced null below and crashed the app (upstream
+        // 28f26d2a guarded the same sites). The three are assigned together, so conn alone stands
+        // for all of them. Returning false hands the key to the platform, which is right for a
+        // screen that is already finishing. One field read per input event; nothing measurable.
+        if (conn == null) {
+            return false;
+        }
+
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -1521,6 +1532,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      */
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        // Input can arrive before onCreate() finished setting up; see handleKeyDown().
+        if (conn == null) {
+            return false;
+        }
+
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -1660,8 +1676,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * @return true if the event was consumed
      */
     private boolean handleMotionEvent(View view, MotionEvent event) {
-        // Pass through mouse/touch/joystick input if we're not grabbing
-        if (!grabbedInput) {
+        // Pass through mouse/touch/joystick input if we're not grabbing, or if onCreate() never
+        // finished setting up (see handleKeyDown()). grabbedInput starts out true, so without the
+        // null check the joystick branch below reached a null controllerHandler - a case
+        // upstream's fix for the key handlers did not cover.
+        if (conn == null || !grabbedInput) {
             return false;
         }
 
