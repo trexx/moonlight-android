@@ -3295,6 +3295,58 @@ from the input path so the arrival still precedes the first gamepad packet the h
 
 ---
 
+## 41. Controller batteries in the game menu
+
+While any level of the in-game menu is up, a small end-aligned line along the bottom of the screen
+lists every controller's battery, one entry per host player number:
+`Controller 1: 75%  ·  Controller 2: 50%, charging  ·  Controller 3: wired`. "wired" is a GIP pad
+running off its cable with no battery pack. It reports `NOT_CHARGING` and no percentage, and the
+cable is the only thing that tells us. The store behind it is `ControllerBatteries`. The menu keeps
+it shown across submenus with a `DialogChain` token and hides it when its last dialog closes. The
+pad-audio submenu now names pads by the same host player numbers.
+
+The GIP percentages are the spec's four levels mapped as `GipController.updateBattery()` always
+has: full 100, medium 50, low 25, critical 10. Shield and Bluetooth pads report real percentages.
+
+Also fixed on the way: a USB pad's battery now waits until the host knows the pad. A GIP pad's
+first status packet usually arrives before its first input report, which is what assigns its player
+number, so that first report used to reach the host as player 0. A pad numbered before the stream
+is up also has its arrival retried (section 40), and a battery event sent in that window failed
+just as the arrival did. The driver reports only changes, so the host then heard nothing until the
+level moved. The reading is now held on the context and sent right after the arrival goes out, the
+way the Android-enumerated path already started its battery monitor there.
+`ArrivalRetry.hostKnows()` is the test for it.
+
+Nothing here is on a per-frame path. Battery writes happen at battery-change frequency on the
+driver threads. The label's text is built on the UI thread once per menu level. The stream keeps
+decoding behind the menu, so this is not free time, but it is a handful of string lookups on a
+thread the decoder does not use. The label is a view in the activity's own window rather than a
+new window, and the menu's dialog is already a layer over the video for as long as the label is up.
+
+- [ ] **The label is legible under the dim.** Open the menu with two pads in different states.
+      The dialog dims everything behind it at the theme's default 60%. The text uses the primary
+      colour rather than the secondary one the settings version label uses, for exactly this
+      reason. If it is still too faint from the sofa, that is a colour change, not a dim change.
+- [ ] **Several controllers, in player order.** Both pads listed, numbered as the host numbers
+      them. The pad-audio submenu now uses the same numbers. It used to count pads by their
+      position in the driver's list, which disagreed whenever the Shield controller or a
+      Bluetooth pad held a slot. With the Shield controller as player 1, a GIP pad should read
+      "Controller 2" in both places. A paired pad nobody has touched reads "Unused controller" in
+      the audio menu until it sends input, and is absent from the label. With multi-controller
+      off the audio menu keeps positional numbers, since every pad is player 0 there.
+- [ ] **The label survives the menu's own navigation.** Open Controllers, then Back: the label
+      stays. Cancel, or Back at the root: the label goes. Choose Disconnect: the label goes.
+- [ ] **A pad that unplugs mid-menu is gone on the next open.** Its number is released, which
+      clears its slot.
+- [ ] **A battery-less cabled pad reads "wired".** Needs a pad with the pack removed, on the
+      wired GIP path (`wiredPadAudio` on).
+- [ ] **A pad touched before the stream is up shows its battery.** Wake a GIP pad on the
+      connection spinner, as in section 40. Once the stream is up, the label lists it without the
+      battery having to move, under its own player number. Cabled on the wired GIP path, it shows
+      within a couple of seconds of being claimed.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3323,6 +3375,7 @@ from the input path so the arrival still precedes the first gamepad packet the h
 | §18.2 two-client check | A second Moonlight client against the same host |
 | §30 debug boxes | Shield: a debug build in min-latency for the presented counter, then cap-FPS for the gating check. Homatics: any build in min-latency. The mechanism itself is verified on the Shield's release build |
 | §31 ladder | A rechargeable adapter pad run down to critical, a play-and-charge cable for the charge-only case, and a cabled pad with its battery pack removed for the type-0 case |
+| §41 label | Two pads in different battery states, one of them a GIP pad, plus the battery-less cabled pad from §31 for the "wired" case |
 | §19 | Both target devices; the survey differs per SoC |
 | §26 badge centring | Either box, on a television at normal viewing distance |
 | §20 | The Homatics specifically — the Shield cannot verify a change scoped to `armeabi-v7a` |
