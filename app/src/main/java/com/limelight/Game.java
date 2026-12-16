@@ -37,6 +37,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
+import com.limelight.utils.HdrSupport;
 import com.limelight.utils.ImePreview;
 import com.limelight.utils.ImeTextModel;
 import com.limelight.utils.ShortcutHelper;
@@ -53,7 +54,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
-import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.hardware.input.InputManager;
 import android.media.AudioManager;
@@ -170,22 +170,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // the keyboard actually changes size rather than on every insets change during a stream.
     private int imePreviewInset = -1;
 
-    private final Runnable reconcileImeText = new Runnable() {
-        @Override
-        public void run() {
-            imeReconcileScheduled = false;
+    private final Runnable reconcileImeText = () -> {
+        imeReconcileScheduled = false;
 
-            ImeTextModel.Edit edit = imeTextModel.reconcile();
-            if (edit == null) {
-                return;
-            }
+        ImeTextModel.Edit edit = imeTextModel.reconcile();
+        if (edit == null) {
+            return;
+        }
 
-            if (edit.backspaces() > 0 || edit.forwardDeletes() > 0) {
-                enqueueImeInput(TextKeyPlanner.planDeletion(edit.backspaces(), edit.forwardDeletes()));
-            }
-            if (!edit.insert().isEmpty()) {
-                enqueueImeInput(TextKeyPlanner.planText(edit.insert()));
-            }
+        if (edit.backspaces() > 0 || edit.forwardDeletes() > 0) {
+            enqueueImeInput(TextKeyPlanner.planDeletion(edit.backspaces(), edit.forwardDeletes()));
+        }
+        if (!edit.insert().isEmpty()) {
+            enqueueImeInput(TextKeyPlanner.planText(edit.insert()));
         }
     };
 
@@ -327,12 +324,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // We don't want a title bar
         requestWindowFeature(Window.FEATURE_NO_TITLE);
 
-        // Full-screen
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        // No FLAG_FULLSCREEN (deprecated since API 30): hideSystemUi below hides the system bars
+        // through WindowInsetsController, and on the supported TV boxes there are none to hide.
 
         // If we're going to use immersive mode, we want to have the entire screen.
         // This replaces SYSTEM_UI_FLAG_LAYOUT_STABLE|LAYOUT_HIDE_NAVIGATION|LAYOUT_FULLSCREEN.
-        getWindow().setDecorFitsSystemWindows(false);
+        UiHelper.layOutUnderSystemBars(getWindow());
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
 
@@ -449,28 +446,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this);
 
-        streamView.setOnCapturedPointerListener(new View.OnCapturedPointerListener() {
-            @Override
-            public boolean onCapturedPointer(View view, MotionEvent motionEvent) {
-                return handleMotionEvent(view, motionEvent);
-            }
-        });
+        streamView.setOnCapturedPointerListener(this::handleMotionEvent);
 
-        // Make sure Wi-Fi is fully powered up
-        WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        try {
-            highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
-            highPerfWifiLock.setReferenceCounted(false);
-            highPerfWifiLock.acquire();
-
-            lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
-            lowLatencyWifiLock.setReferenceCounted(false);
-            lowLatencyWifiLock.acquire();
-        } catch (SecurityException e) {
-            // Some Samsung Galaxy S10+/S10e devices throw a SecurityException from
-            // WifiLock.acquire() even though we have android.permission.WAKE_LOCK in our manifest.
-            e.printStackTrace();
-        }
+        acquireWifiLocks();
 
         appName = Game.this.getIntent().getStringExtra(EXTRA_APP_NAME);
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
@@ -507,17 +485,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Check if the user has enabled HDR
         boolean willStreamHdr = false;
         if (prefConfig.enableHdr) {
-            // Start our HDR checklist
-            Display display = getActivityDisplay();
-            Display.HdrCapabilities hdrCaps = display.getHdrCapabilities();
-
-            // We must now ensure our display is compatible with HDR10
-            for (int hdrType : hdrCaps.getSupportedHdrTypes()) {
-                if (hdrType == Display.HdrCapabilities.HDR_TYPE_HDR10) {
-                    willStreamHdr = true;
-                    break;
-                }
-            }
+            // The stream's HDR mode is HDR10, so the display has to take HDR10
+            willStreamHdr = HdrSupport.displaySupportsHdr10(getActivityDisplay());
 
             if (!willStreamHdr) {
                 // Nope, no HDR for us :(
@@ -904,35 +873,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Set the desired refresh rate that will get passed into setFrameRate() later
         desiredRefreshRate = displayRefreshRate;
 
-        if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEVISION) ||
-                getPackageManager().hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
-            // TVs may take a few moments to switch refresh rates, and we can probably assume
-            // it will be eventually activated.
-            // TODO: Improve this
-            return displayRefreshRate;
-        }
-        else {
-            // Use the lower of the current refresh rate and the selected refresh rate.
-            // The preferred refresh rate may not actually be applied (ex: Battery Saver mode).
-            return Math.min(getActivityDisplay().getRefreshRate(), displayRefreshRate);
-        }
+        // TVs may take a few moments to switch refresh rates, so trust the mode that was asked
+        // for rather than the one the display reports right now. Both supported boxes are TVs;
+        // the phone branch, which took the lower of the two because Battery Saver can refuse a
+        // mode, went with the deprecated FEATURE_TELEVISION check that chose between them.
+        return displayRefreshRate;
     }
 
-    private final Runnable hideSystemUi = new Runnable() {
-            @Override
-            public void run() {
-                WindowInsetsController controller = Game.this.getWindow().getInsetsController();
-                if (controller == null) {
-                    return;
-                }
+    private final Runnable hideSystemUi = () -> {
+        WindowInsetsController controller = Game.this.getWindow().getInsetsController();
+        if (controller == null) {
+            return;
+        }
 
-                // Use immersive mode. BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE is the
-                // WindowInsetsController equivalent of SYSTEM_UI_FLAG_IMMERSIVE_STICKY.
-                Game.this.getWindow().setDecorFitsSystemWindows(false);
-                controller.setSystemBarsBehavior(
-                        WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-            }
+        // Use immersive mode. BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE is the
+        // WindowInsetsController equivalent of SYSTEM_UI_FLAG_IMMERSIVE_STICKY.
+        UiHelper.layOutUnderSystemBars(Game.this.getWindow());
+        controller.setSystemBarsBehavior(
+                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
     };
 
     /**
@@ -947,6 +906,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             h.removeCallbacks(hideSystemUi);
             h.postDelayed(hideSystemUi, delay);
         }
+    }
+
+    /**
+     * Keeps Wi-Fi out of power save for the stream. Released in {@link #onDestroy()}.
+     *
+     * <p>{@code WIFI_MODE_FULL_LOW_LATENCY} (API 29) is the lock that matters while streaming: it
+     * holds while the app is in the foreground with the screen on. {@code WIFI_MODE_FULL_HIGH_PERF}
+     * is deprecated from API 34, where a request for it gets a low-latency lock instead, so on the
+     * Homatics it is a duplicate. On the Shield (API 30) it is still a lock of its own, the one in
+     * effect whenever the low-latency lock is not, and whether that Wi-Fi stack honours the
+     * low-latency lock alone has not been checked. Dropping it is a latency question for the
+     * boxes, not a warning to silence (HARDWARE_TESTING §38).
+     *
+     * <p>No SecurityException handler: the one here was for Samsung Galaxy S10 phones, which threw
+     * despite holding WAKE_LOCK, and neither supported box is one.
+     */
+    @SuppressWarnings("deprecation")
+    private void acquireWifiLocks() {
+        WifiManager wifiMgr = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+
+        highPerfWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "Moonlight High Perf Lock");
+        highPerfWifiLock.setReferenceCounted(false);
+        highPerfWifiLock.acquire();
+
+        lowLatencyWifiLock = wifiMgr.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "Moonlight Low Latency Lock");
+        lowLatencyWifiLock.setReferenceCounted(false);
+        lowLatencyWifiLock.acquire();
     }
 
     /** {@inheritDoc} Unbinds services and releases the decoder and input plumbing. */
@@ -1097,12 +1083,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         grabbedInput = grab;
     }
 
-    private final Runnable toggleGrab = new Runnable() {
-        @Override
-        public void run() {
-            setInputGrabState(!grabbedInput);
-        }
-    };
+    private final Runnable toggleGrab = () -> setInputGrabState(!grabbedInput);
 
     // Returns true if the key stroke was consumed
     /**
@@ -1603,7 +1584,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /**
      * Handles the batched character events Android still sends for text that has no keycode,
      * forwarding them through the same path as text the IME commits.
+     *
+     * <p>{@code ACTION_MULTIPLE} and {@code getCharacters()} have been deprecated since API 29 with
+     * no replacement, because the framework says it no longer sends them. Soft keyboards still do
+     * (see below), so the path stays until the Homatics shows otherwise (HARDWARE_TESTING §38).
      */
+    @SuppressWarnings("deprecation")
     private boolean handleKeyMultiple(KeyEvent event) {
         // We can receive keys from a software keyboard that don't correspond to any existing
         // KEYCODE value. Android will give those to us as an ACTION_MULTIPLE KeyEvent.
@@ -2032,12 +2018,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /** {@inheritDoc} Updates the connection spinner with the stage now in progress. */
     @Override
     public void stageStarting(final String stage) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (spinner != null) {
-                    spinner.setMessage(getResources().getString(R.string.conn_starting) + " " + stage);
-                }
+        runOnUiThread(() -> {
+            if (spinner != null) {
+                spinner.setMessage(getResources().getString(R.string.conn_starting) + " " + stage);
             }
         });
     }
@@ -2077,66 +2060,58 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // thread to keep things smooth for the UI. Inside moonlight-common,
             // we prevent another thread from starting a connection before and
             // during the process of stopping this one.
-            new Thread() {
-                public void run() {
-                    conn.stop();
-                }
-            }.start();
+            new Thread(conn::stop).start();
         }
+    }
+
+    /** {@inheritDoc} Tells the user the host is not ready yet, rather than that it failed. */
+    @Override
+    public void stageRetrying(String stage) {
+        runOnUiThread(() -> {
+            if (spinner != null) {
+                spinner.setMessage(getResources().getString(R.string.conn_starting_retry));
+            }
+        });
     }
 
     /**
      * {@inheritDoc}
      *
-     * @return true to retry the stage. Only the app launch stage retries, and only when the
-     *         failure looks like the host still finishing with a previous session.
+     * <p>Always ends with the failure dialog. This used to answer "retry" to any failure without
+     * an error code and show nothing, which left the launch stuck on the retry message once
+     * NvConnection ran out of attempts, and would have done the same for a native stage that
+     * failed with code 0. Retrying is now NvConnection's call, made before this is reached.
      */
     @Override
-    public boolean stageFailed(final String stage, final int portFlags, final int errorCode) {
-        // A failure with no error code is usually a host that is reachable but not ready to
-        // launch yet. Tell the caller to retry instead of tearing the session down.
-        if (errorCode == 0) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    if (spinner != null) {
-                        spinner.setMessage(getResources().getString(R.string.conn_starting_retry));
-                    }
-                }
-            });
-            return true;
-        }
+    public void stageFailed(final String stage, final int portFlags, final int errorCode) {
+        runOnUiThread(() -> {
+            if (spinner != null) {
+                spinner.dismiss();
+                spinner = null;
+            }
 
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (spinner != null) {
-                    spinner.dismiss();
-                    spinner = null;
+            if (!displayedFailureDialog) {
+                displayedFailureDialog = true;
+                LimeLog.severe(stage + " failed: " + errorCode);
+
+                // If video initialization failed and the surface is still valid, display extra information for the user
+                if (stage.contains("video") && streamView.getHolder().getSurface().isValid()) {
+                    Toast.makeText(Game.this, getResources().getText(R.string.video_decoder_init_failed), Toast.LENGTH_LONG).show();
                 }
 
-                if (!displayedFailureDialog) {
-                    displayedFailureDialog = true;
-                    LimeLog.severe(stage + " failed: " + errorCode);
+                // A launch the host refused without an HTTP error has no code to show; its reason
+                // arrives separately, through displayMessage().
+                String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage
+                        + (errorCode != 0 ? " (error " + errorCode + ")" : "");
 
-                    // If video initialization failed and the surface is still valid, display extra information for the user
-                    if (stage.contains("video") && streamView.getHolder().getSurface().isValid()) {
-                        Toast.makeText(Game.this, getResources().getText(R.string.video_decoder_init_failed), Toast.LENGTH_LONG).show();
-                    }
-
-                    String dialogText = getResources().getString(R.string.conn_error_msg) + " " + stage +" (error "+errorCode+")";
-
-                    if (portFlags != 0) {
-                        dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
-                                MoonBridge.stringifyPortFlags(portFlags, "\n");
-                    }
-
-                    Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_error_title), dialogText, true);
+                if (portFlags != 0) {
+                    dialogText += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
+                            MoonBridge.stringifyPortFlags(portFlags, "\n");
                 }
+
+                Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_error_title), dialogText, true);
             }
         });
-
-        return false;
     }
 
     /**
@@ -2150,61 +2125,58 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Which ports this failure implicates, so the dialog below can name them.
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
 
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                // Let the display go to sleep now
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        runOnUiThread(() -> {
+            // Let the display go to sleep now
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-                // Stop processing controller input
-                controllerHandler.stop();
+            // Stop processing controller input
+            controllerHandler.stop();
 
-                // Ungrab input
-                setInputGrabState(false);
+            // Ungrab input
+            setInputGrabState(false);
 
-                if (!displayedFailureDialog) {
-                    displayedFailureDialog = true;
-                    LimeLog.severe("Connection terminated: " + errorCode);
-                    stopConnection();
+            if (!displayedFailureDialog) {
+                displayedFailureDialog = true;
+                LimeLog.severe("Connection terminated: " + errorCode);
+                stopConnection();
 
-                    // Display the error dialog if it was an unexpected termination.
-                    // Otherwise, just finish the activity immediately.
-                    if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
-                        String message = switch (errorCode) {
-                            case MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC ->
-                                    getResources().getString(R.string.no_video_received_error);
+                // Display the error dialog if it was an unexpected termination.
+                // Otherwise, just finish the activity immediately.
+                if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
+                    String message = switch (errorCode) {
+                        case MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC ->
+                                getResources().getString(R.string.no_video_received_error);
 
-                            case MoonBridge.ML_ERROR_NO_VIDEO_FRAME ->
-                                    getResources().getString(R.string.no_frame_received_error);
+                        case MoonBridge.ML_ERROR_NO_VIDEO_FRAME ->
+                                getResources().getString(R.string.no_frame_received_error);
 
-                            case MoonBridge.ML_ERROR_UNEXPECTED_EARLY_TERMINATION,
-                                 MoonBridge.ML_ERROR_PROTECTED_CONTENT ->
-                                    getResources().getString(R.string.early_termination_error);
+                        case MoonBridge.ML_ERROR_UNEXPECTED_EARLY_TERMINATION,
+                             MoonBridge.ML_ERROR_PROTECTED_CONTENT ->
+                                getResources().getString(R.string.early_termination_error);
 
-                            case MoonBridge.ML_ERROR_FRAME_CONVERSION ->
-                                    getResources().getString(R.string.frame_conversion_error);
+                        case MoonBridge.ML_ERROR_FRAME_CONVERSION ->
+                                getResources().getString(R.string.frame_conversion_error);
 
-                            default -> {
-                                // We'll assume large errors are hex values
-                                String errorCodeString = Math.abs(errorCode) > 1000
-                                        ? Integer.toHexString(errorCode)
-                                        : Integer.toString(errorCode);
-                                yield getResources().getString(R.string.conn_terminated_msg) + "\n\n" +
-                                        getResources().getString(R.string.error_code_prefix) + " " + errorCodeString;
-                            }
-                        };
-
-                        if (portFlags != 0) {
-                            message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
-                                    MoonBridge.stringifyPortFlags(portFlags, "\n");
+                        default -> {
+                            // We'll assume large errors are hex values
+                            String errorCodeString = Math.abs(errorCode) > 1000
+                                    ? Integer.toHexString(errorCode)
+                                    : Integer.toString(errorCode);
+                            yield getResources().getString(R.string.conn_terminated_msg) + "\n\n" +
+                                    getResources().getString(R.string.error_code_prefix) + " " + errorCodeString;
                         }
+                    };
 
-                        Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_terminated_title),
-                                message, true);
+                    if (portFlags != 0) {
+                        message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
+                                MoonBridge.stringifyPortFlags(portFlags, "\n");
                     }
-                    else {
-                        finish();
-                    }
+
+                    Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_terminated_title),
+                            message, true);
+                }
+                else {
+                    finish();
                 }
             }
         });
@@ -2213,67 +2185,54 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     /** {@inheritDoc} Shows or clears the poor-connection warning overlay. */
     @Override
     public void connectionStatusUpdate(final int connectionStatus) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (prefConfig.disableWarnings) {
-                    return;
-                }
-
-                if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
-                    if (prefConfig.bitrate > 5000) {
-                        notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
-                    }
-                    else {
-                        notificationOverlayView.setText(getResources().getString(R.string.poor_connection_msg));
-                    }
-
-                    requestedNotificationOverlayVisibility = View.VISIBLE;
-                }
-                else if (connectionStatus == MoonBridge.CONN_STATUS_OKAY) {
-                    requestedNotificationOverlayVisibility = View.GONE;
-                }
-
-                notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
+        runOnUiThread(() -> {
+            if (prefConfig.disableWarnings) {
+                return;
             }
+
+            if (connectionStatus == MoonBridge.CONN_STATUS_POOR) {
+                if (prefConfig.bitrate > 5000) {
+                    notificationOverlayView.setText(getResources().getString(R.string.slow_connection_msg));
+                }
+                else {
+                    notificationOverlayView.setText(getResources().getString(R.string.poor_connection_msg));
+                }
+
+                requestedNotificationOverlayVisibility = View.VISIBLE;
+            }
+            else if (connectionStatus == MoonBridge.CONN_STATUS_OKAY) {
+                requestedNotificationOverlayVisibility = View.GONE;
+            }
+
+            notificationOverlayView.setVisibility(requestedNotificationOverlayVisibility);
         });
     }
 
     /** {@inheritDoc} The stream is live: dismiss the spinner and take input. */
     @Override
     public void connectionStarted() {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                if (spinner != null) {
-                    spinner.dismiss();
-                    spinner = null;
-                }
-
-                connected = true;
-                connecting = false;
-
-                // Hide the mouse cursor now after a short delay.
-                // Doing it before dismissing the spinner seems to be undone
-                // when the spinner gets displayed. On Android Q, even now
-                // is too early to capture. We will delay a second to allow
-                // the spinner to dismiss before capturing.
-                Handler h = new Handler(Looper.getMainLooper());
-                h.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        setInputGrabState(true);
-                    }
-                }, 500);
-
-                // Keep the display on
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-
-                // Update GameManager state to indicate we're in game
-                UiHelper.notifyStreamConnected(Game.this);
-
-                hideSystemUi(1000);
+        runOnUiThread(() -> {
+            if (spinner != null) {
+                spinner.dismiss();
+                spinner = null;
             }
+
+            connected = true;
+            connecting = false;
+
+            // Grab input (and so hide the mouse cursor) after a short delay. Grabbing before the
+            // spinner is dismissed is undone when it goes, and even now can be too early to
+            // capture the pointer, so give the dismissal half a second to finish first.
+            Handler h = new Handler(Looper.getMainLooper());
+            h.postDelayed(() -> setInputGrabState(true), 500);
+
+            // Keep the display on
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+            // Update GameManager state to indicate we're in game
+            UiHelper.notifyStreamConnected(Game.this);
+
+            hideSystemUi(1000);
         });
 
         // Report this shortcut being used. ShortcutHelper does the IPC on its own background-
@@ -2289,27 +2248,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    /** {@inheritDoc} Shows a dialog the user must dismiss, then ends the stream. */
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Shown as a long toast, not the acknowledged message the interface describes: it does not
+     * end the stream or wait for the user. What ends a failed launch is the stage failure that
+     * follows it.
+     */
     @Override
     public void displayMessage(final String message) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show();
-            }
-        });
+        runOnUiThread(() -> Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show());
     }
 
     /** {@inheritDoc} Shows a toast without interrupting the stream. */
     @Override
     public void displayTransientMessage(final String message) {
         if (!prefConfig.disableWarnings) {
-            runOnUiThread(new Runnable() {
-                @Override
-                public void run() {
-                    Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show();
-                }
-            });
+            runOnUiThread(() -> Toast.makeText(Game.this, message, Toast.LENGTH_LONG).show());
         }
     }
 
@@ -2461,7 +2416,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(() -> performanceSparklines.setPlots(plots));
     }
 
-    /** {@inheritDoc} Key events from the stream view, before the IME sees them. */
+    /**
+     * {@inheritDoc} Key events from the stream view, before the IME sees them.
+     *
+     * <p>Deprecation suppressed for {@code ACTION_MULTIPLE}, for the reason given on
+     * {@link #handleKeyMultiple}.
+     */
+    @SuppressWarnings("deprecation")
     @Override
     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
         switch (keyEvent.getAction()) {
@@ -2607,7 +2568,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      *
      * <p>Used instead of the key handler because that also fires while the soft keyboard is open,
      * where Back should dismiss the keyboard rather than leave the stream.
+     *
+     * <p>Deprecated from API 33 in favour of {@code OnBackInvokedCallback}, which is API 33 itself.
+     * The manifest sets {@code enableOnBackInvokedCallback="false"} for this activity, so one path
+     * serves the Shield (API 30) and the Homatics alike, and on both this is what Back calls.
      */
+    @SuppressWarnings("deprecation")
     @Override
     public void onBackPressed() {
         // Instead of "closing" the game activity, open the game menu. The user has to select

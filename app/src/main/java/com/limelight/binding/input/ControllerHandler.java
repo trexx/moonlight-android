@@ -757,8 +757,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             context.vibratorManager = dev.getVibratorManager();
             context.quadVibrators = false;
         }
-        else if (dev.getVibrator().hasVibrator()) {
-            context.vibrator = dev.getVibrator();
+        else {
+            Vibrator vibrator = inputDeviceVibrator(dev);
+            if (vibrator.hasVibrator()) {
+                context.vibrator = vibrator;
+            }
         }
 
         // On Android 12, we can try to use the InputDevice's sensors. This may not work if the
@@ -2094,7 +2097,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 AudioAttributes audioAttributes = new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
                         .build();
-                vibrator.vibrate(effect, audioAttributes);
+                vibrateBelowApi33(vibrator, effect, audioAttributes);
             }
             return;
         }
@@ -2114,8 +2117,44 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             AudioAttributes audioAttributes = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .build();
-            vibrator.vibrate(new long[]{0, onTime, offTime}, 0, audioAttributes);
+            vibrateBelowApi33(vibrator, new long[]{0, onTime, offTime}, 0, audioAttributes);
         }
+    }
+
+    /**
+     * {@code InputDevice.getVibrator()}: every motor of the device as one {@code Vibrator}.
+     *
+     * <p>Deprecated in API 31 for {@code getVibratorManager()}, which the Shield (API 30) does not
+     * have. The Homatics reaches this too, for a pad whose motors are not amplitude-controlled;
+     * whether {@code getVibratorManager().getDefaultVibrator()} drives the same motors the same way
+     * has not been checked on the box, and rumble feel is not something to change blind.
+     */
+    @SuppressWarnings("deprecation")
+    private static Vibrator inputDeviceVibrator(InputDevice dev) {
+        return dev.getVibrator();
+    }
+
+    /**
+     * The one-shot rumble path below API 33, which is the Shield. The {@code VibrationAttributes}
+     * overload that replaces it is API 33, so this {@code AudioAttributes} one, deprecated in 33,
+     * is the only way to tag the vibration as game audio on API 30.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, VibrationEffect effect,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(effect, attributes);
+    }
+
+    /**
+     * The repeating PWM pattern below API 33. This overload has been deprecated since API 26, and
+     * the framework turns it into a waveform effect itself, with its own error handling around the
+     * conversion. It is kept rather than rewritten so the Shield's rumble path stays exactly what
+     * it was.
+     */
+    @SuppressWarnings("deprecation")
+    private static void vibrateBelowApi33(Vibrator vibrator, long[] pattern, int repeat,
+                                          AudioAttributes attributes) {
+        vibrator.vibrate(pattern, repeat, attributes);
     }
 
     /**

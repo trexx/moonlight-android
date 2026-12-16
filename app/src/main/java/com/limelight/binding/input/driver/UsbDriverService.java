@@ -182,44 +182,47 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         }
     }
 
+    /**
+     * @return the {@code UsbDevice} a USB broadcast carries
+     *
+     * <p>Through the untyped {@code getParcelableExtra(String)}, deprecated in API 33. The typed
+     * overload exists only from API 33 and misbehaves there (AndroidX's {@code IntentCompat} uses
+     * it only from 34), and the Shield is API 30, so the Shield would need this call regardless.
+     * One path serves both boxes.
+     */
+    @SuppressWarnings("deprecation")
+    private static UsbDevice usbDeviceExtra(Intent intent) {
+        return intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+    }
+
     /** Receives USB attach broadcasts and the result of our permission dialog. */
     public class UsbEventReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
+            switch (intent.getAction()) {
+                // Initial attachment broadcast
+                case UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    UsbDevice device = usbDeviceExtra(intent);
 
-            // Initial attachment broadcast
-            if (action.equals(UsbManager.ACTION_USB_DEVICE_ATTACHED)) {
-                final UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+                    logUsbInterfaces(device);
 
-                logUsbInterfaces(device);
-
-                // shouldClaimDevice() looks at the kernel's enumerated input
-                // devices to make its decision about whether to prompt to take
-                // control of the device. The kernel bringing up the input stack
-                // may race with this callback and cause us to prompt when the
-                // kernel is capable of running the device. Let's post a delayed
-                // message to process this state change to allow the kernel
-                // some time to bring up the stack.
-                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        // Continue the state machine
-                        handleUsbDeviceState(device);
+                    // shouldClaimDevice() looks at the kernel's enumerated input
+                    // devices to make its decision about whether to prompt to take
+                    // control of the device. The kernel bringing up the input stack
+                    // may race with this callback and cause us to prompt when the
+                    // kernel is capable of running the device. Let's post a delayed
+                    // message to process this state change to allow the kernel
+                    // some time to bring up the stack.
+                    new Handler(Looper.getMainLooper()).postDelayed(() -> handleUsbDeviceState(device), 1000);
+                }
+                // The device going away, which until now nothing noticed at all
+                case UsbManager.ACTION_USB_DEVICE_DETACHED -> handleUsbDeviceDetached(usbDeviceExtra(intent));
+                // Subsequent permission dialog completion intent. If we got this far, we've
+                // already found we're able to handle this device.
+                case ACTION_USB_PERMISSION -> {
+                    if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
+                        handleUsbDeviceState(usbDeviceExtra(intent));
                     }
-                }, 1000);
-            }
-            // The device going away, which until now nothing noticed at all
-            else if (action.equals(UsbManager.ACTION_USB_DEVICE_DETACHED)) {
-                handleUsbDeviceDetached(intent.getParcelableExtra(UsbManager.EXTRA_DEVICE));
-            }
-            // Subsequent permission dialog completion intent
-            else if (action.equals(ACTION_USB_PERMISSION)) {
-                UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
-
-                // If we got this far, we've already found we're able to handle this device
-                if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) {
-                    handleUsbDeviceState(device);
                 }
             }
         }

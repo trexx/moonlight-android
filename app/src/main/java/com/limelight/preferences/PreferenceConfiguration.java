@@ -2,7 +2,6 @@ package com.limelight.preferences;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.preference.PreferenceManager;
 
 import java.util.Locale;
 
@@ -322,6 +321,25 @@ public class PreferenceConfiguration {
     }
 
     /**
+     * @return the name of the app's settings file for the given package
+     *
+     * <p>This is the name {@code android.preference.PreferenceManager} has always given the
+     * default preferences, and the settings screens still write through that API. Opening the
+     * file by this name rather than through the deprecated
+     * {@code getDefaultSharedPreferences()} keeps every install's existing settings: change it and
+     * every user starts again from the defaults.
+     */
+    static String sharedPreferencesName(String packageName) {
+        return packageName + "_preferences";
+    }
+
+    /** @return the app's settings, the file the settings screens read and write */
+    public static SharedPreferences sharedPreferences(Context context) {
+        return context.getSharedPreferences(sharedPreferencesName(context.getPackageName()),
+                Context.MODE_PRIVATE);
+    }
+
+    /**
      * @return true if hosts should be told this install's own client ID rather than the value
      *         every Moonlight client shares
      *
@@ -330,13 +348,13 @@ public class PreferenceConfiguration {
      * configuration. Interpreting the key here keeps this class the only place that does.
      */
     public static boolean sendRealClientId(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context)
+        return sharedPreferences(context)
                 .getBoolean(SEND_REAL_CLIENT_ID_PREF_STRING, false);
     }
 
     /** @return the default bitrate for the settings currently stored for this device */
     public static int getDefaultBitrate(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
         return getDefaultBitrate(
                 prefs.getString(RESOLUTION_PREF_STRING, DEFAULT_RESOLUTION),
                 prefs.getString(FPS_PREF_STRING, DEFAULT_FPS));
@@ -398,7 +416,7 @@ public class PreferenceConfiguration {
     }
 
     private static FormatOption getVideoFormatValue(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
 
         return switch (prefs.getString(VIDEO_FORMAT_PREF_STRING, DEFAULT_VIDEO_FORMAT)) {
             case "forceav1" -> FormatOption.FORCE_AV1;
@@ -410,7 +428,7 @@ public class PreferenceConfiguration {
     }
 
     private static int getFramePacingValue(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
 
         // Migrate legacy never drop frames option to the new location
         if (prefs.contains(LEGACY_DISABLE_FRAME_DROP_PREF_STRING)) {
@@ -432,7 +450,7 @@ public class PreferenceConfiguration {
     }
 
     private static AnalogStickForScrolling getAnalogStickForScrollingValue(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
 
         return switch (prefs.getString(ANALOG_SCROLLING_PREF_STRING, DEFAULT_ANALOG_STICK_FOR_SCROLLING)) {
             case "right" -> AnalogStickForScrolling.RIGHT;
@@ -447,7 +465,7 @@ public class PreferenceConfiguration {
      */
     public static void resetStreamingSettings(Context context) {
         // We consider resolution, FPS, bitrate, HDR, and video format as "streaming settings" here
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
         prefs.edit()
                 .remove(BITRATE_PREF_STRING)
                 .remove(BITRATE_PREF_OLD_STRING)
@@ -468,7 +486,7 @@ public class PreferenceConfiguration {
      * @return a snapshot; later preference changes are not reflected in it
      */
     public static PreferenceConfiguration readPreferences(Context context) {
-        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+        SharedPreferences prefs = sharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
 
         // Migrate legacy preferences to the new locations

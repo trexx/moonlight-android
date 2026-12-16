@@ -122,4 +122,21 @@ class PreferenceConfigurationTest {
                     "intensity " + intensity + " is outside the protocol's 0x00-0x2F range");
         }
     }
+
+    @Nested
+    @DisplayName("sharedPreferencesName()")
+    class SharedPreferencesName {
+
+        @Test
+        @DisplayName("is the name the framework's default preferences have always used")
+        void matchesFrameworkDefault() {
+            // PreferenceManager.getDefaultSharedPreferencesName() is packageName + "_preferences".
+            // Every existing install's settings live in that file; a different name here would
+            // silently reset them all to the defaults.
+            assertEquals("com.limelight_preferences",
+                    PreferenceConfiguration.sharedPreferencesName("com.limelight"));
+            assertEquals("com.limelight.debug_preferences",
+                    PreferenceConfiguration.sharedPreferencesName("com.limelight.debug"));
+        }
+    }
 }
