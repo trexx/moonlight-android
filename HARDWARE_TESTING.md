@@ -2929,6 +2929,54 @@ exactly as before, so §34's stream-start check covers both commits. common-c lo
 the negotiated encryption, so a host sending a malformed value would show no symptom here beyond
 its video and audio arriving unencrypted.
 
+### Follow-up: building less of it
+
+common-c is still taken whole from upstream. What changed is which parts of it reach the APK,
+using only build flags in `moonlight-core/Android.mk` and no source patch.
+
+- **Hidden symbols.** moonlight-core now compiles with `-fvisibility=hidden`, so the 33 `JNIEXPORT`
+  functions are its only exports. Before, the dynamic symbol table held 390 entries: the 33 JNI
+  functions plus 357 internals, nearly all of them from common-c, enet and nanors, and the rest
+  the glue's own `Bridge*` and `SDL_*` helpers. Every one was a GC root, so the release build's
+  `--gc-sections` could drop none of them. Now it drops what Java cannot reach, including:
+  - `LiTestClientConnectivity`
+  - the pairing and key-generation stubs in `PlatformCrypto.c`
+  - `LiPollNextVideoFrame`
+  - input senders with no Java binding, such as `LiSendPenEvent`
+
+  Stripped release `libmoonlight-core.so` shrank from 460,344 to 408,304 bytes on `arm64-v8a`
+  (−11.3%) and from 344,124 to 308,424 on `armeabi-v7a` (−10.4%).
+- **`enet/win32.c`** is no longer listed. It was already an empty object on Android.
+- **Kept:** `ConnectionTester.c`, because the port-flag helpers behind the connection-failure
+  dialog live there, and `FakeCallbacks.c`, which `LiStartConnection()` calls. The decoder thread
+  stays because it is dead only at runtime. Both boxes use direct submit, but
+  `MediaCodecDecoderRenderer` decides that per decoder, so the thread is still reachable code.
+  Removing it would need a source patch.
+
+**Latency.** Calls between common-c functions used to go through the PLT, because an exported
+symbol can be interposed. Now they are direct branches, and the PLT holds only libc, liblog and
+AAudio imports. That covers the per-packet receive path: `RtpvAddPacket`, the depacketizer and the
+`Plt*` lock wrappers. The saving is a few instructions per call and was not measured. Nothing
+moved onto a hot path, and nothing can get slower.
+
+**What can break.** A JNI function that loses `JNIEXPORT` still compiles and links, and then fails
+with `UnsatisfiedLinkError` on its first call. `JniExportsTest` parses both sides and fails on
+that, on a native method with no C implementation, and on an exported function nothing declares.
+It cannot prove that the shipped `.so` loads, which is what this check is for:
+
+- [ ] **Every JNI path still resolves**, on either box (both ABIs share the JNI glue; the Homatics
+      is the v7a build).
+      - Start a stream: connection, decoder and AAudio setup.
+      - Move the mouse and press keys and pad buttons: the input senders.
+      - Type with the on-screen keyboard: UTF-8 text.
+      - Open the overlay: stats and decrypt counters.
+      - End the stream normally.
+      - Then stream to a host with its firewall closing UDP 47998: the port-flag text in the
+        failure dialog.
+
+      Any missing export shows as a crash with `UnsatisfiedLinkError` in the dropbox (`dumpsys
+      dropbox --print data_app_crash`).
+
 ---
 
 ## 35. Upstream app fixes: LED, early `onCreate()` exit, pairing name

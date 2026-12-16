@@ -119,6 +119,9 @@ Taken on an Android TV box streaming Steam from Sunshine.
   submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is compiled in for both
   ABIs, including the ARMv8 extensions in the 32-bit build. Native library: 2.2 MB →
   ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
+* The native library exports only its JNI entry points, so the linker drops the parts of
+  `moonlight-common-c` the app never calls without the source being patched. That makes the
+  library about 10% smaller, and calls inside it skip the PLT.
 * Toolchain, kept current by Renovate except for the JDK, NDK and compileSdk, which are bumped by hand:
   * AGP 9.5.3, Gradle 9.9.4, Java 25, NDK r30
   * compileSdk 37.2, minSdk 30, targetSdk 34

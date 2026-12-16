@@ -222,9 +222,15 @@ java {
 // SettingsTreeTest reads res/xml straight from the source tree, which Gradle cannot infer. Without
 // this the test task stays up to date across a preference XML edit and the guard silently does not
 // run - which is the one failure mode a guard must not have.
+//
+// JniExportsTest does the same with moonlight-core's JNI glue. The Java side needs no entry: its
+// native declarations compile into the classes already on the test classpath.
 tasks.withType(Test).configureEach {
     inputs.dir('src/main/res/xml')
             .withPropertyName('preferenceXml')
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.files(fileTree('src/main/jni/moonlight-core') { include '*.c' })
+            .withPropertyName('jniGlue')
             .withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

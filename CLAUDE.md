@@ -145,9 +145,12 @@ Robolectric:
   that display them.
 - `ControllerLedColor` — was already pure.
 
-`SettingsTreeTest` is the one test with no class behind it: it parses `res/xml` from the source
-tree to guard the settings tree's shape. `app/build.gradle` therefore declares that directory as a
-test input, or the guard would stay up to date across a preference XML edit and silently not run.
+`SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
+source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
+compares moonlight-core's C glue with the Java `native` declarations. moonlight-core is built with
+`-fvisibility=hidden`, so a JNI function without `JNIEXPORT` still builds, then throws
+`UnsatisfiedLinkError` on its first call. `app/build.gradle` declares both source sets as test
+inputs. Without that, the guards would stay up to date across an XML or C edit and silently not run.
 
 `LimeLog` is backed by `android.util.Log`, so it is **not** safe to call from code under test: JVM
 tests run against a stubbed `android.jar` whose methods throw `RuntimeException` unless
