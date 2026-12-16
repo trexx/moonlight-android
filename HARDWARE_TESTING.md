@@ -3206,6 +3206,33 @@ Each retry is logged as `Launch attempt N of 5 failed, retrying: …`, and the f
       online, then start an app. Expect five attempts over eight seconds or more (each also waits for its connection to time out), then the dialog
       naming TCP 47984 and 47989.
 
+---
+
+## 40. Controller arrival before the stream is up
+
+Not yet run on either box. `ArrivalRetryTest` covers the decision: retried until the host takes it,
+logged once on deferral and once on success. Whether the host then builds the right pad is what
+needs a box. A controller is assigned a number on its first input, and the USB driver service starts
+from `Game.onCreate()` — so a Pro Controller that is already plugged in, reporting ~120 times a
+second, used to send its arrival while the input stream did not exist yet.
+`LiSendControllerArrivalEvent()` returned -2, nothing retried it, and the host made a default pad
+for the whole session. That would explain §2's gyro items never being ticked: the host never learned
+the pad had a gyro. Found independently by two forks (Axixi2233, moonlight-vplus); the fix retries
+from the input path so the arrival still precedes the first gamepad packet the host accepts.
+
+- [ ] `adb shell setprop persist.log.tag '""'` first on the Homatics; restore it afterwards.
+- [ ] **Pro Controller plugged in before launching the stream:** logcat shows
+      `Controller 0 arrival deferred until the host can take it`, then
+      `Controller 0 arrival sent after retry` once the stream is up. Neither line repeats.
+- [ ] **The host sees a Nintendo pad, not an Xbox 360 one** (Sunshine's log names the type it
+      created), and §2's gyro and accelerometer items now pass.
+- [ ] **Plugged in after the stream started:** neither line appears — the first arrival goes
+      straight through, as before.
+- [ ] An Android-enumerated pad touched while the connection spinner is up behaves the same way
+      as the USB case, and its battery level reaches the host after the retry.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |

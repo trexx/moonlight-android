@@ -149,6 +149,13 @@ Robolectric:
 - `ControllerLedColor` — was already pure.
 - `LaunchRetry` — the app launch stage's retry loop, split from `NvConnection`, which needs a host;
   it reports through an interface and `NvConnection` logs.
+- `ArrivalRetry` — whether a controller arrival the host could not take yet stays pending, and
+  whether to log; split from `ControllerHandler`, which logs.
+- `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
+  empty result, because `XmlPullParserException` cannot be constructed under the stubbed
+  android.jar, so `NvHTTP` throws.
+- `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
+  which needs an `InputDevice` to ask.
 
 `SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
