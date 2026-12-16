@@ -3018,7 +3018,7 @@ Release libraries, r29 → r30, in bytes:
 The APK went from 5,017,688 to 4,779,436 bytes. Almost all of that is `libxow-driver.so`: r30's
 static libc++abi no longer links in `__cxa_demangle`, the C++ name demangler, so its `.text` fell
 from 243 KB to 145 KB on arm64. Nothing in the driver calls it, and only the Xbox wireless dongle
-loads that library.
+and wired GIP pads load that library.
 
 The ARMv8 crypto build from §20 is unchanged. `aesce.o` for `armeabi-v7a` holds 16 `aese.8` and
 13 `aesmc.8` instructions under both r29 and r30, counted with `llvm-objdump -d` on the object
@@ -3034,6 +3034,53 @@ file. §20's figure of 54 was counted some other way, which is not recorded.
 - [ ] **The Xbox wireless dongle still pairs a controller and passes input** on whichever box it
       is used with. `libxow-driver.so` changed the most, and its C++ exception handling is what
       lost the demangler.
+
+### Follow-up: xow driver visibility, and libusb linked in
+
+`libxow-driver.so` exported its own classes and every libc++ symbol it pulled in: 907 symbols on
+`arm64-v8a` and 1009 on `armeabi-v7a`. An exported symbol is a GC root, so the release
+`--gc-sections` could drop none of them. The note that once sat in its `Android.mk`, that the
+section flags changed nothing, was right about the bytes and wrong about the cause.
+
+It now builds with `-fvisibility=hidden -fvisibility-inlines-hidden` and `--exclude-libs,ALL`, and
+exports only `JNI_OnLoad`, which binds the twenty natives through `RegisterNatives`. libusb is linked
+into it statically instead of shipping as `libusb1.0.so`. Upstream's own `libusb.mk` is still what
+builds it, with `BUILD_SHARED_LIBRARY` pointed at a static rule for the length of the include, so
+a libusb release needs nothing from this repository. The driver calls 22 of libusb's 104 API
+functions, and the rest goes.
+
+Release libraries, in bytes:
+
+| | `arm64-v8a` | `armeabi-v7a` |
+|---|---:|---:|
+| `libxow-driver.so` before | 385,536 | 283,852 |
+| `libusb1.0.so` before | 102,368 | 67,740 |
+| Hiding symbols alone | 209,096 + 102,368 | 152,808 + 67,740 |
+| libusb linked in (now) | 268,088 | 193,012 |
+
+Overall, 488 KB of native code becomes 268 KB on `arm64-v8a` (−45%), and 352 KB becomes 193 KB on
+`armeabi-v7a` (−45%).
+
+**Latency.** Calls within the driver were PLT calls, and so were its calls into libusb, which take
+one or more per USB transfer. All of them are now direct branches. That covers the per-packet
+input path from the dongle and wired pads, and the pad-audio transfers. It saves a few
+instructions per call and was not measured. Nothing is added to any path. Loading the driver now
+opens one library instead of two, once, when its Java classes first load.
+
+**What could break.** If `JNI_OnLoad` lost `JNIEXPORT`, the library would still load and register
+nothing, and the first call into it would throw `UnsatisfiedLinkError`. `JniExportsTest` fails on
+that. Exceptions do not cross a library boundary: the driver throws and catches its own, against
+its own copy of libc++abi. libusb's Android log calls now resolve through the driver's own `-llog`.
+
+- [ ] **The dongle and a wired GIP pad still work**, on either box. For each:
+      - It connects and passes input.
+      - It rumbles.
+      - Headset audio still works as §10 describes, on a pad with a 3.5 mm jack.
+
+      Then unplug the dongle mid-stream to exercise the driver's error paths. That must not crash
+      the app; read crashes with `dumpsys dropbox --print data_app_crash`.
+- [ ] **No `libusb1.0.so` in the installed APK** (`unzip -l` on the APK), and no dlopen failure
+      in logcat when the first pad connects.
 
 ## 37. Mbed TLS 3.6.8
 

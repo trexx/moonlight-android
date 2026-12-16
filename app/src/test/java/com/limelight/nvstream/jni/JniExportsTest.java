@@ -29,6 +29,10 @@ import java.util.regex.Pattern;
  * names directly rather than through {@code RegisterNatives}, so nothing at load time notices
  * either.
  *
+ * <p>{@code libxow-driver.so} is built the same way and has one export, {@code JNI_OnLoad}, which
+ * binds its natives through {@code RegisterNatives}; that binding is checked by the JVM at load
+ * time, so only the export itself needs guarding here.
+ *
  * <p>Like {@code SettingsTreeTest}, this reads source files rather than behaviour: the library
  * cannot be loaded on a JVM, so the C and Java sides are parsed as text and compared. The C files
  * are declared as a test input in app/build.gradle so an edit to them reruns this test.
@@ -100,6 +104,20 @@ class JniExportsTest {
         Set<String> orphaned = cExportedSymbols();
         orphaned.removeAll(javaNativeSymbols());
         assertTrue(orphaned.isEmpty(), "exported JNI functions no Java class declares: " + orphaned);
+    }
+
+    @Test
+    void xowDriverExportsJniOnLoad() throws IOException {
+        // libxow-driver.so is built with -fvisibility=hidden too, but binds its natives through
+        // RegisterNatives rather than by name, so JNI_OnLoad is its one export. Without JNIEXPORT
+        // it is hidden, System.loadLibrary still succeeds because JNI_OnLoad is optional, nothing
+        // is registered, and the first call into the driver throws UnsatisfiedLinkError - for the
+        // wireless dongle, when a pad connects.
+        String source = stripComments(read(new File(locate("src/main/jni/xow_driver"),
+                "xow_driver_jni.cpp")));
+        assertTrue(Pattern.compile("JNIEXPORT\\s+jint\\s+JNICALL\\s+JNI_OnLoad\\s*\\(")
+                        .matcher(source).find(),
+                "JNI_OnLoad in xow_driver_jni.cpp must be declared JNIEXPORT");
     }
 
     @Test
