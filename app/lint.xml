@@ -29,7 +29,7 @@
     <issue id="SourceLockedOrientationActivity" severity="ignore" />
 
     <!--
-      targetSdk is deliberately held at 34; see the comment in build.gradle. API 35
+      targetSdk is deliberately held at 34; see the comment in app/build.gradle.kts. API 35
       force-enables edge-to-edge and changes insets handling, which collides with Game's
       immersive-mode code.
     -->

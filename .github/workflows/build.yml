@@ -50,12 +50,12 @@ jobs:
         with:
           submodules: recursive
 
-      # The version is the highest v* tag (app/build.gradle); a one-commit checkout has none.
+      # The version is the highest v* tag (app/build.gradle.kts); a one-commit checkout has none.
       - name: Fetch version tags
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 
       # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
-      # it and app/build.gradle compiles with it. Reading it here keeps CI on the same JDK, so
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
       # Gradle finds a match instead of downloading a second one. Needs the checkout above.
       - name: Set up Android build
         uses: trexx/actions/.github/actions/setup-android@main
@@ -98,7 +98,7 @@ jobs:
         run: git fetch --depth=1 origin '+refs/tags/v*:refs/tags/v*'
 
       # gradle/gradle-daemon-jvm.properties is the one place the JDK version is set: Gradle runs on
-      # it and app/build.gradle compiles with it. Reading it here keeps CI on the same JDK, so
+      # it and app/build.gradle.kts compiles with it. Reading it here keeps CI on the same JDK, so
       # Gradle finds a match instead of downloading a second one. Needs the checkout above.
       - name: Set up Android build
         uses: trexx/actions/.github/actions/setup-android@main

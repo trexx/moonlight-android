@@ -40,14 +40,16 @@ because the alternative has cost something here.
 ./gradlew assembleRelease lintRelease # what CI gates on; runs ndk-build for both ABIs, slow
 ```
 
-Toolchain: AGP in `build.gradle`, Gradle in `gradle/wrapper/gradle-wrapper.properties`, the NDK in
-`app/build.gradle`. Versions are not repeated here because Renovate moves them. The JDK version
+Toolchain: AGP and every library in `gradle/libs.versions.toml`, Gradle in
+`gradle/wrapper/gradle-wrapper.properties`, the NDK in `app/build.gradle.kts`. The build scripts are
+Kotlin DSL with a version catalog, as in android-shakeytroll and android-torrtv. Versions are not
+repeated here because Renovate moves them. The JDK version
 and vendor (Temurin) are set once, in `gradle/gradle-daemon-jvm.properties`: Gradle runs its daemon
-on that JDK, both CI jobs read the version for `setup-java`, the root `build.gradle` reads it once,
-and `app/build.gradle` takes the toolchain and source/target level from there, the same pattern
+on that JDK, both CI jobs read the version for `setup-java`, the root `build.gradle.kts` reads it once,
+and `app/build.gradle.kts` takes the toolchain and source/target level from there, the same pattern
 android-shakeytroll and android-torrtv use. Change it only with
 `./gradlew updateDaemonJvm --jvm-version=<N> --jvm-vendor=adoptium`, and read the toolchain
-comment in `app/build.gradle` before going past 26. None of the Renovate managers enabled here
+comment in `app/build.gradle.kts` before going past 26. None of the Renovate managers enabled here
 reads that file, so a JDK bump is always by hand. The JDK and NDK are downloaded automatically.
 `git submodule update --init --recursive` is required before any native build.
 
@@ -147,7 +149,7 @@ Robolectric:
 - `ControllerLedColor` — was already pure.
 
 `SettingsTreeTest` is the one test with no class behind it: it parses `res/xml` from the source
-tree to guard the settings tree's shape. `app/build.gradle` therefore declares that directory as a
+tree to guard the settings tree's shape. `app/build.gradle.kts` therefore declares that directory as a
 test input, or the guard would stay up to date across a preference XML edit and silently not run.
 
 `LimeLog` is backed by `android.util.Log`, so it is **not** safe to call from code under test: JVM
