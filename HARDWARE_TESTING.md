@@ -3338,6 +3338,11 @@ new window, and the menu's dialog is already a layer over the video for as long 
       stays. Cancel, or Back at the root: the label goes. Choose Disconnect: the label goes.
 - [ ] **A pad that unplugs mid-menu is gone on the next open.** Its number is released, which
       clears its slot.
+- [ ] **The box's remote never shows as a controller.** With a pad as player 1, press the remote's
+      D-pad in the stream, wait a few seconds and open the menu: "Controller 1" still shows the
+      pad's level. A remote is numbered 0 like any device without sticks, so its battery used to
+      replace player 1's. With only the remote in use there is no label at all. This matters only
+      on a box that reports a battery for its remote, which has not been checked on either one.
 - [ ] **A battery-less cabled pad reads "wired".** Needs a pad with the pack removed, on the
       wired GIP path (`wiredPadAudio` on).
 - [ ] **A pad touched before the stream is up shows its battery.** Wake a GIP pad on the

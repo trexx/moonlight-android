@@ -661,10 +661,19 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * Reports a controller's battery to the host and to the in-game menu's label together, so the
      * two never disagree about a pad. Only for a controller the host knows, so only once its
      * arrival has gone out - see {@link ArrivalRetry#hostKnows}.
+     *
+     * <p>A device without sticks never reaches the label, because its number is not its own. A TV
+     * remote is not an alphabetic keyboard, so its D-pad comes through here as controller 0 and
+     * its battery would replace player 1's. A pad's touchpad half borrows the number of the half
+     * with the sticks, which reports the battery itself. The host still gets these events.
      */
     private void publishBattery(GenericControllerContext context, byte state, byte percentage) {
         conn.sendControllerBatteryEvent((byte) context.controllerNumber, state, percentage);
-        batteries.update(context.controllerNumber, state, percentage);
+
+        // A USB pad is always numbered in its own right, so only Android-enumerated ones are checked
+        if (!(context instanceof InputDeviceContext devContext) || devContext.hasJoystickAxes) {
+            batteries.update(context.controllerNumber, state, percentage);
+        }
     }
 
     /**
