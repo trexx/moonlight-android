@@ -1641,6 +1641,11 @@ nineteen.
       ```bash
       adb shell dumpsys dropbox --print data_app_crash
       ```
+- [ ] **Two HDR changes close together.** Toggle HDR off and on again as fast as the host allows,
+      ~20 times. The picture must keep moving and end in the right mode. A second change used to be
+      lost if it arrived during the restart, and could freeze the video for good if it arrived just
+      as the restart finished, with `Waiting to quiesce decoder threads` repeating every second.
+      Both came from reading the code and a model of it, never from a box.
 - [ ] Run HDR toggling **and** 3% loss together for 10 minutes. The interaction is where a stale
       offset hides: recovery resets `submittedCsd`, so the next IDR writes at 0 and the one after
       writes at the CSD length.

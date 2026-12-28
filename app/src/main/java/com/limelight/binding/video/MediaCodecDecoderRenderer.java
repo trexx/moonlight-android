@@ -97,8 +97,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final ArrayList<byte[]> spsBuffers = new ArrayList<>();
     private final ArrayList<byte[]> ppsBuffers = new ArrayList<>();
     private boolean submittedCsd;
-    // Written by the control thread, read by whichever decoder thread restarts the codec. The array
-    // is replaced, never modified, so a reader that takes the reference once sees one whole value.
+    // Written by common-c's callback thread under codecRecoveryMonitor. Volatile because setup()
+    // reads it without the monitor, possibly after the control stream is already up. The array is
+    // replaced, never modified, so a reader that takes the reference once sees one whole value.
     private volatile byte[] currentHdrMetadata;
 
     // Input buffer currently being filled by submitDecodeUnit(), held across calls because one
@@ -677,8 +678,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      *                               a fallback or a recovery attempt
      */
     private void configureAndStartDecoder(MediaFormat format) {
-        // Set HDR metadata if present. Read once: the host can turn HDR off during a restart, and
-        // a second read could then return null.
+        // Set HDR metadata if present. Read once: the host can turn HDR off during setup(), and a
+        // second read could then return null.
         byte[] hdrMetadataBytes = currentHdrMetadata;
         if (hdrMetadataBytes != null) {
             ByteBuffer hdrStaticInfo = ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN);
@@ -1078,7 +1079,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             else {
                 // If we haven't quiesced all threads yet, wait to be signalled after recovery.
                 // The final thread to be quiesced will handle the codec recovery.
-                while (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
+                //
+                // A finished recovery clears our flag, and that has to end the wait even if the type
+                // is set again. A new recovery can be requested before we wake, and waiting for it
+                // here would hang every codec thread, because our flag would never be set for it.
+                while (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE
+                        && (codecRecoveryThreadQuiescedFlags & quiescenceFlag) != 0) {
                     try {
                         LimeLog.info("Waiting to quiesce decoder threads: "+codecRecoveryThreadQuiescedFlags);
                         codecRecoveryMonitor.wait(1000);
@@ -2134,27 +2140,37 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      */
     @Override
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
-        if (currentHdrMetadata != null && (!enabled || hdrMetadata == null)) {
-            currentHdrMetadata = null;
-        }
-        else if (enabled && hdrMetadata != null && !Arrays.equals(currentHdrMetadata, hdrMetadata)) {
-            currentHdrMetadata = hdrMetadata;
-        }
-        else {
-            // Nothing to do
-            return;
-        }
+        // Wait out any recovery in progress. It may already have read the old metadata, and it
+        // clears the recovery type when it finishes, so a change made meanwhile would be lost.
+        // Only common-c's callback thread waits here, which rumble and LED updates share.
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                // The codec threads are exiting, so a new recovery could wait forever for them
+                return;
+            }
 
-        // If we reach this point, we need to restart the MediaCodec instance to
-        // pick up the HDR metadata change. This will happen on the next input
-        // or output buffer.
+            if (currentHdrMetadata != null && (!enabled || hdrMetadata == null)) {
+                currentHdrMetadata = null;
+            }
+            else if (enabled && hdrMetadata != null && !Arrays.equals(currentHdrMetadata, hdrMetadata)) {
+                currentHdrMetadata = hdrMetadata;
+            }
+            else {
+                // Nothing to do
+                return;
+            }
 
-        // HACK: Reset codec recovery attempt counter, since this is an expected "recovery"
-        codecRecoveryAttempts = 0;
+            // If we reach this point, we need to restart the MediaCodec instance to
+            // pick up the HDR metadata change. This will happen on the next input
+            // or output buffer.
 
-        // Promote None/Flush to Restart and leave Reset alone
-        if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-            codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
+            // HACK: Reset codec recovery attempt counter, since this is an expected "recovery"
+            codecRecoveryAttempts = 0;
+
+            // Promote None/Flush to Restart and leave Reset alone
+            if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
+                codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
+            }
         }
     }
 
