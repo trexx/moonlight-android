@@ -67,4 +67,14 @@ class ArrivalRetryTest {
         assertFalse(pending);
         assertEquals(2, lines);
     }
+
+    @Test
+    void theHostKnowsAControllerOnlyOnceItsArrivalHasGoneOut() {
+        // Not numbered yet: its first status can land before its first input report
+        assertFalse(ArrivalRetry.hostKnows(false, false));
+        // Numbered before the stream was up, arrival still being retried
+        assertFalse(ArrivalRetry.hostKnows(true, true));
+        // Arrival sent, first time or after a retry
+        assertTrue(ArrivalRetry.hostKnows(true, false));
+    }
 }

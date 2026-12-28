@@ -19,9 +19,13 @@ package com.limelight.binding.input;
  * {@code InputManager} and a live connection. It touches no Android type and does not log; the
  * caller logs, as {@code FramePacingSelector}'s caller does.
  *
- * <p>Latency: it runs on the input path, but only for a controller whose arrival is still pending,
- * which means only before the stream is up. It is one static call returning a preallocated
- * constant: no allocation and no dispatch.
+ * <p>Also answers whether the host knows a controller yet, which holds a USB pad's battery back
+ * until its arrival has gone out.
+ *
+ * <p>Latency: {@link #outcome} runs on the input path, but only for a controller whose arrival is
+ * still pending, which means only before the stream is up. It is one static call returning a
+ * preallocated constant: no allocation and no dispatch. {@link #hostKnows} runs once per battery
+ * change, off the input path.
  */
 final class ArrivalRetry {
 
@@ -48,6 +52,20 @@ final class ArrivalRetry {
     }
 
     private ArrivalRetry() {
+    }
+
+    /**
+     * Whether the host knows this controller yet, so that a report about it can go out. A battery
+     * event for a controller the host has no arrival for fails while the stream is not up, the
+     * same as the arrival does, or is filed under a player number the controller has not
+     * claimed. Nothing retries a battery event, so one sent too early is lost until the level
+     * next moves. The caller holds it until this is true instead.
+     *
+     * @param assigned       whether the controller has a player number
+     * @param arrivalPending whether its arrival is still waiting to be retried
+     */
+    static boolean hostKnows(boolean assigned, boolean arrivalPending) {
+        return assigned && !arrivalPending;
     }
 
     /**
