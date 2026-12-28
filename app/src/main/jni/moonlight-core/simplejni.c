@@ -4,9 +4,10 @@
 // with no logic of its own - the input path calls these per event, so anything more would be
 // overhead on the hot path.
 //
-// The exception is guessControllerType(), which maps a USB VID/PID onto a controller type using
+// There are two exceptions. guessControllerType() maps a USB VID/PID onto a controller type using
 // SDL's controller database (vendored as controller_list.h). That lets the host show the right
-// button glyphs for a pad we are driving ourselves.
+// button glyphs for a pad we are driving ourselves. patchH264Sps() rewrites an H.264 SPS with
+// mini-sps-patcher, once per SPS and never per frame.
 
 #include <Limelight.h>
 
@@ -14,11 +15,14 @@
 #include <android/log.h>
 
 #include <arpa/inet.h>
+#include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "minisdl.h"
 #include "controller_type.h"
 #include "controller_list.h"
+#include <sps_patcher.h>
 
 JNIEXPORT void JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_sendMouseMove(JNIEnv *env, jclass clazz, jshort deltaX, jshort deltaY) {
@@ -288,4 +292,65 @@ JNIEXPORT jboolean JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_guessControllerHasShareButton(JNIEnv *env, jclass clazz, jint vendorId, jint productId) {
     // Xbox Elite and DualSense Edge controllers have paddles
     return SDL_IsJoystickXboxSeriesX(vendorId, productId);
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_patchH264Sps(JNIEnv *env, jclass clazz,
+                                                      jbyteArray spsData, jint spsLength,
+                                                      jint levelIdc, jint numRefFrames,
+                                                      jint profileIdc, jint flags) {
+    if (spsData == NULL || spsLength <= 0 ||
+        levelIdc < 0 || levelIdc > 255 ||
+        profileIdc < 0 || profileIdc > 255 ||
+        numRefFrames < 0) {
+        return NULL;
+    }
+
+    jsize arrayLen = (*env)->GetArrayLength(env, spsData);
+    if (spsLength > arrayLen) {
+        return NULL;
+    }
+
+    uint8_t* inBuf = (uint8_t*)malloc((size_t)spsLength);
+    if (inBuf == NULL) {
+        return NULL;
+    }
+
+    (*env)->GetByteArrayRegion(env, spsData, 0, spsLength, (jbyte*)inBuf);
+    if ((*env)->ExceptionCheck(env)) {
+        free(inBuf);
+        return NULL;
+    }
+
+    h264_sps_patch_config_t config = {
+        .level_idc = (uint8_t)levelIdc,
+        .profile_idc = (uint8_t)profileIdc,
+        .num_ref_frames = numRefFrames,
+        .flags = (uint32_t)flags,
+    };
+
+    uint8_t* outBuf = NULL;
+    size_t outLength = 0;
+    int rc = h264_sps_patch(inBuf, (size_t)spsLength, &config, &outBuf, &outLength);
+    free(inBuf);
+
+    if (rc != H264_SPS_PATCH_OK || outBuf == NULL || outLength == 0 || outLength > (size_t)INT32_MAX) {
+        h264_sps_patch_free(outBuf);
+        return NULL;
+    }
+
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)outLength);
+    if (result == NULL || (*env)->ExceptionCheck(env)) {
+        h264_sps_patch_free(outBuf);
+        return NULL;
+    }
+
+    (*env)->SetByteArrayRegion(env, result, 0, (jsize)outLength, (const jbyte*)outBuf);
+    h264_sps_patch_free(outBuf);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+
+    return result;
 }
