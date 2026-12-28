@@ -3196,9 +3196,9 @@ checks below also cover what it changed.
 
 Compared on an x86-64 PC through `PlatformCrypto.c`, 3.6.8 and 1.1.2 give identical output for
 every packet size from 1 to 1,500 bytes in GCM and CBC. Both reject a changed tag or payload and
-decrypt the next packet, and both came through repeated starts with five threads racing. Time per video, audio and input packet
-matched to within 1%, with one heap allocation per packet in each. **None of that exercised the ARMv8
-instructions**, and nothing has run on either box.
+decrypt the next packet, and both came through repeated starts with five threads racing. Time per
+video, audio and input packet matched to within 1%, with one heap allocation per packet in each.
+**None of that exercised the ARMv8 instructions**, and nothing has run on either box.
 
 - [ ] **A stream starts promptly and decrypts on both boxes.** Video, audio and input all work, and
       the decrypt-failure counters (§34) read zero in the overlay and the end-of-stream summary.
