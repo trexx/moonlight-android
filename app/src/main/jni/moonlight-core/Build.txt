@@ -1,11 +1,22 @@
 libopus/ contains prebuilt static libraries built from
 https://github.com/cgutman/moonlight-mobile-deps using AppVeyor CI.
 
-Mbed TLS is no longer prebuilt. It is a git submodule (mbedtls/) compiled from
-source by Android.mk using the trimmed configuration in
-moonlight_mbedtls_config.h, so updating it is just a submodule bump.
+Mbed TLS is no longer prebuilt. Its crypto half, TF-PSA-Crypto, is a git submodule
+(tf-psa-crypto/) compiled from source by Android.mk using the trimmed
+configuration in moonlight_mbedtls_config.h.
+
+tf-psa-crypto-generated/ holds the files upstream's CMake build generates, which
+are in its release tarballs but not in its repository. Generating them here
+instead would make every build need two extra Python packages. To update to a new
+release:
+  1. Check out the new v1.1.x tag in tf-psa-crypto/ and put it in .gitmodules.
+  2. Download tf-psa-crypto-1.1.x.tar.bz2 from the same GitHub release and check
+     it against the published sha256sum.
+  3. Copy the files named in tf-psa-crypto-generated/ from its core/ directory.
+  4. Update the version check at the top of moonlight_mbedtls_config.h. Until then
+     the build stops there on purpose.
 
 It replaced the prebuilt OpenSSL 1.1.1q static libraries that used to live in
 openssl/. moonlight-common-c only needs AES-CBC, AES-GCM and a CTR-DRBG for the
-control stream, which Mbed TLS provides in a fraction of the size. HTTPS to the
+streams, which Mbed TLS provides in a fraction of the size. HTTPS to the
 host is unaffected - that is handled on the Java side by OkHttp and BouncyCastle.

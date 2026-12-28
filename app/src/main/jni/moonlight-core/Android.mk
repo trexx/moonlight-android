@@ -5,20 +5,32 @@ include $(call all-subdir-makefiles)
 
 LOCAL_PATH := $(MY_LOCAL_PATH)
 
-# Mbed TLS provides the symmetric crypto for moonlight-common-c. The whole
-# library/ directory is compiled because every file is guarded by its own
-# MBEDTLS_*_C feature macro, so the trimmed config in
-# moonlight_mbedtls_config.h reduces the unused ones to empty objects.
+# TF-PSA-Crypto, the crypto half of Mbed TLS 4.1, provides the symmetric crypto for
+# moonlight-common-c. Every source directory is compiled whole because every file is
+# guarded by a feature macro, so the trimmed config in moonlight_mbedtls_config.h
+# reduces the unused ones to empty objects. Upstream's own build is CMake only and
+# generates a few of the files as it goes; tf-psa-crypto-generated/ holds those, copied
+# from the release tarball. Build.txt says how to refresh them.
 include $(CLEAR_VARS)
-LOCAL_MODULE    := mbedtls
-LOCAL_SRC_FILES := $(patsubst $(LOCAL_PATH)/%,%,$(wildcard $(LOCAL_PATH)/mbedtls/library/*.c))
-LOCAL_C_INCLUDES := $(LOCAL_PATH) \
-                    $(LOCAL_PATH)/mbedtls/include \
-                    $(LOCAL_PATH)/mbedtls/library \
+LOCAL_MODULE    := tfpsacrypto
+TF_PSA_CRYPTO_SRC_DIRS := tf-psa-crypto/core \
+                          tf-psa-crypto/drivers/builtin/src \
+                          tf-psa-crypto/extras \
+                          tf-psa-crypto/platform \
+                          tf-psa-crypto/utilities \
+                          tf-psa-crypto-generated \
 
-LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)/mbedtls/include
-LOCAL_CFLAGS := -DMBEDTLS_CONFIG_FILE=\"moonlight_mbedtls_config.h\" -ffunction-sections -fdata-sections
-LOCAL_EXPORT_CFLAGS := -DMBEDTLS_CONFIG_FILE=\"moonlight_mbedtls_config.h\"
+LOCAL_SRC_FILES := $(foreach dir,$(TF_PSA_CRYPTO_SRC_DIRS),$(patsubst $(LOCAL_PATH)/%,%,$(wildcard $(LOCAL_PATH)/$(dir)/*.c)))
+LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)/tf-psa-crypto/include \
+                           $(LOCAL_PATH)/tf-psa-crypto/drivers/builtin/include \
+
+LOCAL_C_INCLUDES := $(LOCAL_PATH) \
+                    $(LOCAL_EXPORT_C_INCLUDES) \
+                    $(LOCAL_PATH)/tf-psa-crypto/dispatch \
+                    $(addprefix $(LOCAL_PATH)/,$(TF_PSA_CRYPTO_SRC_DIRS)) \
+
+LOCAL_EXPORT_CFLAGS := -DTF_PSA_CRYPTO_CONFIG_FILE=\"moonlight_mbedtls_config.h\"
+LOCAL_CFLAGS := $(LOCAL_EXPORT_CFLAGS) -ffunction-sections -fdata-sections
 
 # The config asks for MBEDTLS_AESCE_C on both ABIs, but aesce.c gates its whole body on
 # MBEDTLS_ARCH_IS_ARMV8_A, which build_info.h derives from __ARM_ARCH >= 8. The NDK compiles
@@ -31,16 +43,16 @@ LOCAL_EXPORT_CFLAGS := -DMBEDTLS_CONFIG_FILE=\"moonlight_mbedtls_config.h\"
 # The only 32-bit consumer is the Homatics Box R 4K, whose Amlogic S905X4 is an ARMv8-A
 # Cortex-A55 running a 32-bit userspace - the instructions are in the silicon and were simply
 # not being emitted. Raising -march for this module is what makes them reachable; the flag is
-# scoped to mbedtls and deliberately kept out of LOCAL_EXPORT_CFLAGS so moonlight-core, enet
+# scoped to this module and deliberately kept out of LOCAL_EXPORT_CFLAGS so moonlight-core, enet
 # and nanors stay at the ABI default.
 #
 # Safe to dispatch: aesce.c checks getauxval(AT_HWCAP2) & HWCAP2_AES at runtime and uses the
 # table path when the CPU lacks the extension. What is *not* runtime-guarded is that clang may
-# now emit ARMv8-A baseline instructions anywhere in mbedtls, so this library would fault on a
+# now emit ARMv8-A baseline instructions anywhere in the module, so this library would fault on a
 # genuine ARMv7 CPU. There is no such device in scope; revisit this line if one is ever added.
 #
 # +crypto is not needed on the command line - aesce.c pushes target("aes") on its own
-# functions. Requires clang >= 11 for 32-bit per mbedtls_config.h; the pinned NDK has 21.
+# functions. Requires clang >= 11 for 32-bit per psa/crypto_config.h; the pinned NDK has 21.
 ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
 LOCAL_CFLAGS += -march=armv8-a
 endif
@@ -157,7 +169,7 @@ LOCAL_CFLAGS += -DLC_DEBUG -DMOONLIGHT_PROFILING
 LOCAL_LDLIBS += -landroid
 endif
 
-LOCAL_STATIC_LIBRARIES := libopus mbedtls cpufeatures
+LOCAL_STATIC_LIBRARIES := libopus tfpsacrypto cpufeatures
 LOCAL_LDFLAGS += -Wl,--exclude-libs,ALL
 
 LOCAL_BRANCH_PROTECTION := standard

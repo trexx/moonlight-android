@@ -113,10 +113,10 @@ Taken on an Android TV box streaming Steam from Sunshine.
 
 #### Under the hood
 
-* **Mbed TLS 3.6.8** on its PSA API replaces OpenSSL 1.1.1 for stream crypto, built from a
-  submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is compiled in for both
-  ABIs, including the ARMv8 extensions in the 32-bit build. Native library: 2.2 MB →
-  ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
+* **Mbed TLS 4.1** (TF-PSA-Crypto 1.1.2) on its PSA API replaces OpenSSL 1.1.1 for stream
+  crypto, built from a submodule with only AES-CBC, AES-GCM and CTR-DRBG. Hardware AES is
+  compiled in for both ABIs, including the ARMv8 extensions in the 32-bit build. Native
+  library: 2.2 MB → ~0.4 MB, and 22 MB of prebuilt static libraries left the repository.
 * Both native libraries export only their JNI entry points, so the linker drops whatever the app
   never calls, without patching any vendored source. That takes about 10% off
   `libmoonlight-core.so` and about 45% off the Xbox driver, which now has libusb linked in
@@ -189,7 +189,7 @@ Patches are dropped once upstream covers them: the atomics patch (0004) went whe
 C11 atomics, and the intra-refresh patch (0005) when upstream merged the same change as `0d92c94`.
 
 **Submodule updates.** Renovate proposes new `moonlight-common-c` commits and new libusb and
-Mbed TLS (3.6 LTS) release tags as pull requests, and never merges them on its own: CI shows the
+TF-PSA-Crypto (1.1 LTS) release tags as pull requests, and never merges them on its own: CI shows the
 patches still apply and the code builds, not that streaming still behaves.
 
 ### Testing

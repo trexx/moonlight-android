@@ -1,10 +1,9 @@
 /*
- * Minimal Mbed TLS configuration for Moonlight.
+ * Minimal TF-PSA-Crypto (Mbed TLS 4.1) configuration for Moonlight.
  *
- * moonlight-common-c only uses Mbed TLS for symmetric crypto on the control
- * stream (see PlatformCrypto.c): AES-CBC, AES-GCM, and random data. Since
- * upstream 518b244 that all goes through the PSA API rather than the legacy
- * mbedtls_cipher_* one. No TLS, X.509, or public-key code is required - HTTPS
+ * moonlight-common-c only uses it for the streams' symmetric crypto (see
+ * PlatformCrypto.c): AES-CBC, AES-GCM, and random data, all through the PSA
+ * API. No TLS, X.509, or public-key code is required - HTTPS
  * to the host is handled on the Java side by OkHttp and BouncyCastle.
  *
  * Everything not listed here stays disabled, which is what keeps this build
@@ -15,17 +14,23 @@
 #define MOONLIGHT_MBEDTLS_CONFIG_H
 
 /*
- * Ciphers used by PltEncryptMessage()/PltDecryptMessage(). These are the legacy
- * feature macros, not PSA_WANT_* ones: without MBEDTLS_PSA_CRYPTO_CONFIG the PSA
- * layer derives its own capabilities from these, so MBEDTLS_CIPHER_MODE_CBC plus
- * MBEDTLS_CIPHER_PADDING_PKCS7 below is what makes PSA_ALG_CBC_PKCS7 exist, and
- * MBEDTLS_GCM_C is what makes PSA_ALG_GCM exist. Dropping either does not fail to
- * build - the algorithm just stops being supported at runtime.
+ * tf-psa-crypto-generated/ is copied from a release and has to match the submodule. A
+ * mismatch could compile and misbehave, so a submodule bump on its own stops here.
  */
-#define MBEDTLS_AES_C
-#define MBEDTLS_CIPHER_C
-#define MBEDTLS_CIPHER_MODE_CBC
-#define MBEDTLS_GCM_C
+#if TF_PSA_CRYPTO_VERSION_NUMBER != 0x01010200
+#error "Refresh tf-psa-crypto-generated/ from this release, then update this check. See Build.txt."
+#endif
+
+/*
+ * Ciphers used by PltEncryptMessage()/PltDecryptMessage(). Dropping one does not fail
+ * to build - the algorithm just stops being supported at runtime.
+ *
+ * PSA_WANT_ALG_CBC_NO_PADDING is left out on purpose. PltEncryptMessage() still has a
+ * branch for it, but only input to hosts older than 7.1.431 used that, and common-c
+ * dropped those hosts in cd0f2f6.
+ */
+#define PSA_WANT_KEY_TYPE_AES 1
+#define PSA_WANT_ALG_GCM 1
 
 /*
  * Required for AES-CBC, which carries the audio stream. The GameStream protocol
@@ -35,12 +40,11 @@
  * AES-GCM and would keep working, which is what made this hard to spot the first
  * time it happened (see HARDWARE_TESTING.md section 5).
  */
-#define MBEDTLS_CIPHER_PADDING_PKCS7
+#define PSA_WANT_ALG_CBC_PKCS7 1
 
 /*
- * PSA is the only crypto API PlatformCrypto.c uses now. Without this the legacy
- * headers still resolve, so the build compiles and then fails at link with a dozen
- * undefined psa_* symbols.
+ * The PSA implementation itself. Without this the headers still resolve, so the build
+ * compiles and then fails at link with a dozen undefined psa_* symbols.
  */
 #define MBEDTLS_PSA_CRYPTO_C
 
@@ -85,20 +89,21 @@
 #define MBEDTLS_THREADING_PTHREAD
 
 /*
- * Entropy source. Mbed TLS defaults MBEDTLS_PLATFORM_DEV_RANDOM to "/dev/random"
- * (platform.h), and only bypasses it via the getrandom() syscall when __GLIBC__ is
- * defined - which it is not on bionic, so this build reads the device file.
+ * Entropy source: the OS. The library asks the getrandom() system call, which draws on
+ * the same pool as /dev/urandom, and reads MBEDTLS_PLATFORM_DEV_RANDOM only if the
+ * kernel does not know that call. Both boxes' kernels do, so the path below is a
+ * fallback - but its default is "/dev/random", and that one must never be reached.
  *
  * On the Shield's 4.9 kernel /dev/random is the *blocking* pool: a read waits until
- * the kernel's entropy estimate covers it. entropy_gather_internal() asks for 128
- * bytes (1024 bits) per poll, and the box idles at a few hundred bits, so the read
- * blocks for as long as it takes the pool to refill.
+ * the kernel's entropy estimate covers it. Mbed TLS 3.6 asked for 128 bytes (1024
+ * bits) per poll, and the box idles at a few hundred bits, so the read blocked for
+ * as long as it took the pool to refill.
  *
  * That is invisible until something seeds a DRBG on a latency-critical path, and PSA
  * does exactly that: psa_crypto_init() seeds the CTR-DRBG, PltEncryptMessage() calls
  * psa_crypto_init() lazily, and the first caller is sealRtspMessage() encrypting the
- * OPTIONS request that opens the RTSP handshake. The connection thread then sits in
- * read() and the client shows a spinner until the pool refills. The pre-PSA code never
+ * OPTIONS request that opens the RTSP handshake. The connection thread then sat in
+ * read() and the client showed a spinner until the pool refilled. The pre-PSA code never
  * hit this: it seeded the CTR-DRBG only inside PltGenerateRandomData(), which the RTSP
  * path does not call. Captured stack in psa-freeze-investigation/.
  *
@@ -106,24 +111,18 @@
  * long before an app runs, and it never blocks. It is not weaker - the blocking pool
  * buys nothing here.
  */
+#define MBEDTLS_PSA_BUILTIN_GET_ENTROPY
 #define MBEDTLS_PLATFORM_DEV_RANDOM "/dev/urandom"
 
 /* Random data for PltGenerateRandomData(), via psa_generate_random() */
 #define MBEDTLS_CTR_DRBG_C
-#define MBEDTLS_ENTROPY_C
-#define MBEDTLS_SHA256_C
 
 /*
- * The entropy accumulator prefers SHA-512. Forcing SHA-256 avoids pulling in
- * a second hash implementation we have no other use for.
+ * The entropy accumulator needs one hash. Naming SHA-256 rather than leaving the choice
+ * to the library keeps it the only hash implementation in the build.
  */
-#define MBEDTLS_ENTROPY_FORCE_SHA256
-
-/*
- * Platform entropy (getrandom()/dev/urandom on Android) is deliberately left
- * enabled - MBEDTLS_NO_PLATFORM_ENTROPY is NOT defined, so entropy_poll.c
- * seeds the DRBG from the OS.
- */
+#define PSA_WANT_ALG_SHA_256 1
+#define MBEDTLS_PSA_CRYPTO_RNG_HASH PSA_ALG_SHA_256
 
 /* Hardware AES. Both are runtime-detected, so they are safe to compile in. */
 #define MBEDTLS_HAVE_ASM

@@ -474,15 +474,13 @@ rather than trusting your ears alone: a host sending no audio at all looks ident
       `Frames written` must advance between samples and `Standby` must be `no` while
       streaming. A started-but-starved AudioTrack is exactly what the CBC padding bug
       produced.
-- [ ] **Keyboard and mouse input still reach the host.** Pre-Gen 7 hosts encrypt input with
-      CBC, applying the caller's IV once and then chaining, and the PSA rewrite reproduces
-      that by keeping one cipher operation alive across packets. Hosts new enough to use
-      Gen 7+ input take the GCM branch instead and will not exercise it, so this only proves
-      out against an older host.
+- [ ] **Keyboard and mouse input still reach the host.** This is the GCM encrypt direction. The
+      older CBC input path no longer needs checking: only hosts before 7.1.431 used it, and
+      `moonlight-common-c` dropped them in `cd0f2f6`.
 - [ ] **Decrypt-failure counters read zero.** The end-of-stream summary now ends both RTP
       lines with a decrypt-failed count, and the overlay shows a line only when one is
       non-zero — so on a healthy stream that line should be *absent*, not zero. To prove the
-      counter actually moves, remove `MBEDTLS_CIPHER_PADDING_PKCS7` from
+      counter actually moves, remove `PSA_WANT_ALG_CBC_PKCS7` from
       `moonlight_mbedtls_config.h`, rebuild, and confirm the audio count climbs.
 - [ ] **Nothing fails only at stream start, and only sometimes.** PSA keeps its key slots in
       globals that each stream thread first touches on its own, which is why the config
@@ -2057,7 +2055,7 @@ crypto instructions, and both AES and GHASH ran through table lookups. The Homat
 paying that cost since the fork began; the Shield never did, because `arm64-v8a` satisfies the
 gate on its own.
 
-`moonlight-core/Android.mk` now raises `-march=armv8-a` for the mbedtls module on that ABI only.
+`moonlight-core/Android.mk` now raises `-march=armv8-a` for the crypto module on that ABI only.
 Verified in the shipped release library: `mbedtls_aesce_crypt_ecb` contains 54 `aese.8`
 encodings where it previously contained none. `llvm-objdump` renders them as `<unknown>` when
 disassembling the linked `.so`, because link-time attribute merging leaves it marked `ARM v7`;
@@ -2081,7 +2079,7 @@ a different core. The ratio should hold; the absolute figures will not.
 Dispatch is runtime-guarded — `mbedtls_aesce_has_support_impl()` checks
 `getauxval(AT_HWCAP2) & HWCAP2_AES` and falls back to tables — so a CPU without the extension
 still decrypts correctly. What is *not* guarded is that clang may now emit ARMv8-A baseline
-instructions elsewhere in mbedtls, which would fault on a genuine ARMv7 CPU. The S905X4 is
+instructions elsewhere in that module, which would fault on a genuine ARMv7 CPU. The S905X4 is
 ARMv8-A, so nothing in scope is affected, but this is the line to revisit if a 32-bit ARMv7
 device is ever added.
 
@@ -3177,29 +3175,38 @@ its own copy of libc++abi. libusb's Android log calls now resolve through the dr
 - [ ] **No `libusb1.0.so` in the installed APK** (`unzip -l` on the APK), and no dlopen failure
       in logcat when the first pad connects.
 
-## 37. Mbed TLS 3.6.8
+## 37. Mbed TLS 4.1 (TF-PSA-Crypto 1.1.2)
 
-Mbed TLS moved from 3.6.7 to 3.6.8, still on the 3.6 LTS line. Most of the release fixes TLS,
-X.509 and ECC, which this build compiles out (`moonlight_mbedtls_config.h` keeps only AES-CBC,
-AES-GCM and CTR-DRBG). Three changes reach code that is built:
+Stream crypto moved from Mbed TLS 3.6.8 to the 4.1 LTS line, because 3.6 stops getting fixes in
+March 2027 and 4.1 is supported until March 2029. Mbed TLS 4 keeps its crypto in a repository of
+its own, TF-PSA-Crypto, so the submodule is now that. 3.6.8 was never checked on either box, so the
+checks below also cover what it changed.
 
-- **Spectre v1 hardening (CVE-2026-115493, CVE-2026-93833).** These are on by default, since
-  `MBEDTLS_SPECTRE_V1_COUNTERMEASURES` is not set to 0. In `aes.c` and `gcm.c` the masks sit only
-  in the software fallback, which neither box takes because both use the ARMv8 crypto
-  extensions (§20). In `cipher.c`, which PSA's built-in cipher driver calls for CBC, each
-  `mbedtls_cipher_update()` and `set_iv()` gains a few masked compares. That is a handful of ALU
-  instructions per packet next to the microseconds of AES in §20's table.
-- **`getrandom()` for PSA initialisation** on bionic instead of `/dev/urandom`, once per stream.
-- **Size:** `libmoonlight-core.so` grew by about 450 bytes per ABI. `aesce.o` for `armeabi-v7a`
-  still holds 16 `aese.8` and 13 `aesmc.8`, as in §36.
+`PlatformCrypto.c` calls the same PSA functions as before and every setting in
+`moonlight_mbedtls_config.h` kept its purpose, though several changed name. What differs:
 
-Both ABIs build with no warnings, and lint and the unit tests pass. Not yet run on either box.
+- **Entropy comes from `getrandom()`**, as it already did in 3.6.8. `/dev/urandom` is only the
+  fallback for a kernel without that call. This is the code behind the frozen stream start on the
+  Shield, so it is worth watching even though the call does not touch the blocking pool.
+- **Spectre v1 hardening (CVE-2026-115493, CVE-2026-93833)**, also already in 3.6.8. In AES and GCM
+  the masks sit in the software fallback, which neither box takes (§20). For CBC, setting the IV and
+  each update gain a few masked compares.
+- **Size:** `libmoonlight-core.so` shrank by 1,976 bytes on `arm64-v8a` and 1,488 on
+  `armeabi-v7a`. `aesce.o` holds 16 `aese`, 13 `aesmc` and 7 polynomial multiplies on both ABIs.
 
-- [ ] **A stream starts and decrypts on both boxes.** Video, audio and input all decrypt: the
-      decrypt-failure counters (§34) read zero in the overlay and the end-of-stream summary.
-- [ ] **No change in network or decode latency** against a 3.6.7 build, from the end-of-stream
-      summary on the same host and network. Expect none; this is the check that the per-packet
-      masks really are noise.
+Compared on an x86-64 PC through `PlatformCrypto.c`, 3.6.8 and 1.1.2 give identical output for
+every packet size from 1 to 1,500 bytes in GCM and CBC. Both reject a changed tag or payload and
+decrypt the next packet, and both came through repeated starts with five threads racing. Time per video, audio and input packet
+matched to within 1%, with one heap allocation per packet in each. **None of that exercised the ARMv8
+instructions**, and nothing has run on either box.
+
+- [ ] **A stream starts promptly and decrypts on both boxes.** Video, audio and input all work, and
+      the decrypt-failure counters (§34) read zero in the overlay and the end-of-stream summary.
+      Run the §5 log check too, since broken audio is silent.
+- [ ] **Ten or so stream starts in a row on the Shield**, with none stuck on the spinner and none
+      missing sound. This covers both the entropy source and the key slot locking (§5).
+- [ ] **No change in network or decode latency** against a build with 3.6.8, from the end-of-stream
+      summary on the same host and network. Expect none.
 
 ## 38. Deprecated API clean-up
 

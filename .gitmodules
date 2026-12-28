@@ -5,7 +5,7 @@
 	# it is permanently "modified content". Suppress that here, not because it is dangerous -
 	# staging a submodule path records its HEAD commit, which the script never moves - but
 	# because permanent noise hides a real pointer bump. Working-tree changes only: a changed
-	# submodule commit is still reported. Deliberately not set on libusb or mbedtls, which
+	# submodule commit is still reported. Deliberately not set on libusb or tf-psa-crypto, which
 	# carry no patches, so dirt there stays visible.
 	ignore = dirty
 	# No branch: Renovate (git-submodules) proposes upstream's latest master commit. Each bump
@@ -19,10 +19,11 @@
 	# it equal to the checked-out tag. `git submodule update --remote` does not work with a tag
 	# here; move the pointer by checking out a tag instead.
 	branch = v1.0.30
-[submodule "app/src/main/jni/moonlight-core/mbedtls"]
-	path = app/src/main/jni/moonlight-core/mbedtls
-	url = https://github.com/Mbed-TLS/mbedtls.git
-	# The release tag, as for libusb. Mbed TLS tags each release twice (mbedtls-3.6.7 and
-	# v3.6.7, same commit); the v form is the one Renovate parses as semver. renovate.json
-	# holds it on the 3.6 LTS line.
-	branch = v3.6.8
+[submodule "app/src/main/jni/moonlight-core/tf-psa-crypto"]
+	path = app/src/main/jni/moonlight-core/tf-psa-crypto
+	url = https://github.com/Mbed-TLS/TF-PSA-Crypto.git
+	# The crypto half of Mbed TLS 4.1, which upstream split into its own repository. The release
+	# tag, as for libusb. Each release is tagged twice (tf-psa-crypto-1.1.2 and v1.1.2, same
+	# commit); the v form is the one Renovate parses as semver. renovate.json holds it on the 1.1
+	# LTS line. A bump also needs tf-psa-crypto-generated/ refreshed, see moonlight-core/Build.txt.
+	branch = v1.1.2
