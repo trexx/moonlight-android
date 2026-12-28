@@ -9,7 +9,6 @@ import java.util.HashSet;
 import java.util.List;
 
 import com.limelight.binding.PlatformBinding;
-import com.limelight.binding.crypto.AndroidCryptoProvider;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.grid.AppGridAdapter;
@@ -151,7 +150,7 @@ public class BrowseActivity extends Activity {
                 startComputerUpdates();
 
                 // Force a keypair to be generated early to avoid discovery delays
-                new AndroidCryptoProvider(BrowseActivity.this).getClientCertificate();
+                PlatformBinding.getCryptoProvider(BrowseActivity.this).getClientCertificate();
             }).start();
         }
 
