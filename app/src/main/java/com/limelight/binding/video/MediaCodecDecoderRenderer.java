@@ -97,7 +97,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final ArrayList<byte[]> spsBuffers = new ArrayList<>();
     private final ArrayList<byte[]> ppsBuffers = new ArrayList<>();
     private boolean submittedCsd;
-    private byte[] currentHdrMetadata;
+    // Written by the control thread, read by whichever decoder thread restarts the codec. The array
+    // is replaced, never modified, so a reader that takes the reference once sees one whole value.
+    private volatile byte[] currentHdrMetadata;
 
     // Input buffer currently being filled by submitDecodeUnit(), held across calls because one
     // frame can arrive as several decode units
@@ -675,10 +677,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      *                               a fallback or a recovery attempt
      */
     private void configureAndStartDecoder(MediaFormat format) {
-        // Set HDR metadata if present
-        if (currentHdrMetadata != null) {
+        // Set HDR metadata if present. Read once: the host can turn HDR off during a restart, and
+        // a second read could then return null.
+        byte[] hdrMetadataBytes = currentHdrMetadata;
+        if (hdrMetadataBytes != null) {
             ByteBuffer hdrStaticInfo = ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN);
-            ByteBuffer hdrMetadata = ByteBuffer.wrap(currentHdrMetadata).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer hdrMetadata = ByteBuffer.wrap(hdrMetadataBytes).order(ByteOrder.LITTLE_ENDIAN);
 
             // Create a HDMI Dynamic Range and Mastering InfoFrame as defined by CTA-861.3
             hdrStaticInfo.put((byte) 0); // Metadata type
@@ -2130,8 +2134,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      */
     @Override
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
-        // HDR metadata is only supported in Android 7.0 and later, so don't bother
-        // restarting the codec on anything earlier than that.
         if (currentHdrMetadata != null && (!enabled || hdrMetadata == null)) {
             currentHdrMetadata = null;
         }
