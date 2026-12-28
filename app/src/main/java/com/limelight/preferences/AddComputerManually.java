@@ -56,6 +56,21 @@ public class AddComputerManually extends Activity {
         }
     };
 
+    /**
+     * @param prefixLength number of leading bits to compare, as in the /22 of a subnet
+     * @return true if both addresses are in the same subnet of that size
+     */
+    static boolean samePrefix(byte[] a, byte[] b, int prefixLength) {
+        for (int i = 0; i < prefixLength; i++) {
+            // A prefix counts from the most significant bit of each byte
+            int mask = 0x80 >> (i % 8);
+            if ((a[i / 8] & mask) != (b[i / 8] & mask)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private boolean isWrongSubnetSiteLocalAddress(String address) {
         try {
             InetAddress targetAddress = InetAddress.getByName(address);
@@ -71,19 +86,8 @@ public class AddComputerManually extends Activity {
                         continue;
                     }
 
-                    byte[] targetAddrBytes = targetAddress.getAddress();
-                    byte[] ifaceAddrBytes = addr.getAddress().getAddress();
-
-                    // Compare prefix to ensure it's the same
-                    boolean addressMatches = true;
-                    for (int i = 0; i < addr.getNetworkPrefixLength(); i++) {
-                        if ((ifaceAddrBytes[i / 8] & (1 << (i % 8))) != (targetAddrBytes[i / 8] & (1 << (i % 8)))) {
-                            addressMatches = false;
-                            break;
-                        }
-                    }
-
-                    if (addressMatches) {
+                    if (samePrefix(addr.getAddress().getAddress(), targetAddress.getAddress(),
+                            addr.getNetworkPrefixLength())) {
                         return false;
                     }
                 }
