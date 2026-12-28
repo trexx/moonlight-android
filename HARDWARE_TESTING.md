@@ -2006,6 +2006,17 @@ unchanged, which makes the first block the check that actually matters.
 - [ ] **Turn it back off** and confirm shared-ID behaviour returns against the same host with no
       re-pairing. A setting that cannot be reversed safely is worse than no setting.
 
+### 18.3 Backups leave the identity out
+
+Android's backup used to include `client.crt`, `client.key` and `uniqueid`, so a box restored from
+another's backup was the same client to every host. They are now excluded, in the cloud backup and
+in device-to-device transfer. The saved hosts are still backed up.
+
+- [ ] **A restored install has to pair again.** This wipes the app's data, so use a box you can pair
+      again. Run `adb shell bmgr backupnow <package>`, uninstall, and install the same build.
+      Expect the hosts to be listed as not paired, and pairing to work. If no hosts come back, the
+      box does not back the app up, and there was nothing to leak.
+
 ---
 
 ## 19. YUV 4:4:4 decoder profile survey
