@@ -2,4 +2,10 @@
 <full-backup-content>
     <!-- Don't sync preferences because it often contains device-specific data -->
     <exclude domain="sharedpref" path="."/>
+
+    <!-- Don't sync the client identity. Hosts pair against it, so a second box restored from this
+         backup would be the same client to them. It has to pair for itself instead. -->
+    <exclude domain="file" path="client.crt"/>
+    <exclude domain="file" path="client.key"/>
+    <exclude domain="file" path="uniqueid"/>
 </full-backup-content>
