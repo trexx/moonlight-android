@@ -518,7 +518,6 @@ public class MoonBridge {
     // Flags for patchH264Sps(), matching H264_SPS_PATCH_FLAG_* in mini-sps-patcher's sps_patcher.h.
     // Only the ones this app uses.
     public static final int H264_SPS_PATCH_FLAG_ADD_OR_PATCH_BITSTREAM_RESTRICTIONS = 0x04;
-    public static final int H264_SPS_PATCH_FLAG_CONSTRAINED_HIGH_PROFILE            = 0x20;
     public static final int H264_SPS_PATCH_FLAG_CLEAR_CONSTRAINT_FLAGS_4_5          = 0x40;
 
     // Returns the first spsLength bytes of spsData, which must include the Annex B start code, with

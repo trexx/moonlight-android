@@ -109,9 +109,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private Thread rendererThread;
 
     // Device quirks resolved from MediaCodecHelper; see the corresponding methods there
-    private boolean needsSpsBitstreamFixup, isExynos4;
     private boolean adaptivePlayback, directSubmit, fusedIdrFrame;
-    private boolean constrainedHighProfile;
     private boolean refFrameInvalidationAvc, refFrameInvalidationHevc, refFrameInvalidationAv1;
     private byte optimalSlicesPerFrame;
     private boolean refFrameInvalidationActive;
@@ -156,9 +154,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private MediaFormat inputFormat;
     private MediaFormat outputFormat;
     private MediaFormat configuredFormat;
-
-    private boolean needsBaselineSpsHack;
-    private byte[] savedSps;
 
     // First exception seen, held back briefly in case a more informative one follows: the initial
     // failure is often a generic IllegalStateException while the real cause surfaces moments later
@@ -714,7 +709,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         vpsBuffers.clear();
         spsBuffers.clear();
         ppsBuffers.clear();
-        savedSps = null;
 
         // This will contain the actual accepted input format attributes
         inputFormat = videoDecoder.getInputFormat();
@@ -788,24 +782,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (initialWidth > 4096 || initialHeight > 4096) {
                 LimeLog.severe("> 4K streaming only supported on HEVC");
                 return -1;
-            }
-
-            // These fixups only apply to H264 decoders
-            needsSpsBitstreamFixup = MediaCodecHelper.decoderNeedsSpsBitstreamRestrictions(selectedDecoderInfo.getName());
-            needsBaselineSpsHack = MediaCodecHelper.decoderNeedsBaselineSpsHack(selectedDecoderInfo.getName());
-            constrainedHighProfile = MediaCodecHelper.decoderNeedsConstrainedHighProfile(selectedDecoderInfo.getName());
-            isExynos4 = MediaCodecHelper.isExynos4Device();
-            if (needsSpsBitstreamFixup) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs SPS bitstream restrictions fixup");
-            }
-            if (needsBaselineSpsHack) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs baseline SPS hack");
-            }
-            if (constrainedHighProfile) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs constrained high profile");
-            }
-            if (isExynos4) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" is on Exynos 4");
             }
 
             refFrameInvalidationActive = refFrameInvalidationAvc;
@@ -2243,10 +2219,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * <p>Runs once per SPS, so only on IDR frames of an H.264 stream. The parsing and rewriting are
      * done natively by mini-sps-patcher, which the other Moonlight clients also use.
      *
-     * @param profileIdc profile to claim, or 0 to keep the host's
      * @return the patched SPS with its start code, or an unmodified copy if it could not be parsed
      */
-    private byte[] patchH264Sps(byte[] spsData, int spsLength, int profileIdc) {
+    private byte[] patchH264Sps(byte[] spsData, int spsLength) {
         // In both of these, 0 leaves the host's value alone
         int levelIdc = 0;
         int numRefFrames = 0;
@@ -2297,21 +2272,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // to numRefFrames. The other restrictions are only filled in if the host sent none.
         int flags = MoonBridge.H264_SPS_PATCH_FLAG_ADD_OR_PATCH_BITSTREAM_RESTRICTIONS;
 
-        // Force constraint flags 4 & 5 unset (some may be set by default), unless the next flag
-        // sets them. Upstream stopped doing this on Android 8 and later.
+        // Clear constraint flags 4 & 5 in case the host set them. With High profile they mean
+        // Constrained High, which some decoders (Marvell, Exynos 4) don't like. Upstream stopped
+        // clearing them on Android 8 and later.
         flags |= MoonBridge.H264_SPS_PATCH_FLAG_CLEAR_CONSTRAINT_FLAGS_4_5;
 
-        // Some devices benefit from setting constraint flags 4 & 5 to make this Constrained
-        // High Profile which allows the decoder to assume there will be no B-frames and
-        // reduce delay and buffering accordingly. Some devices (Marvell, Exynos 4) don't
-        // like it so we only set them on devices that are confirmed to benefit from it.
-        // The patcher ignores this for any profile but High.
-        if (constrainedHighProfile) {
-            flags |= MoonBridge.H264_SPS_PATCH_FLAG_CONSTRAINED_HIGH_PROFILE;
-        }
-
+        // The 0 keeps the host's profile
         byte[] patchedSps = MoonBridge.patchH264Sps(spsData, spsLength, levelIdc, numRefFrames,
-                profileIdc, flags);
+                0, flags);
         if (patchedSps == null) {
             LimeLog.warning("Failed to patch H.264 SPS; passing it through unmodified");
             return Arrays.copyOf(spsData, spsLength);
@@ -2327,9 +2295,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * the data into the codec.
      *
      * <p>Parameter sets get special treatment. They are cached so they can be replayed after a
-     * codec restart, and on decoders with known quirks the SPS is parsed, patched and re-emitted
-     * — bitstream restrictions that some decoders need, and the baseline-profile hack for
-     * decoders that reject High profile at configuration time.
+     * codec restart, and an H.264 SPS is rewritten first so the decoder buffers as few frames as
+     * possible; see {@link #patchH264Sps}.
      *
      * @return {@code MoonBridge.DR_OK}, or {@code DR_NEED_IDR} to ask the host for a fresh IDR
      *         frame when the decoder has lost its state
@@ -2353,19 +2320,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (decodeUnitType == MoonBridge.BUFFER_TYPE_SPS && (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
                 numSpsIn++;
 
-                byte[] naluBuffer;
-                // If we need to hack this SPS to say we're baseline, do so now
-                if (needsBaselineSpsHack) {
-                    LimeLog.info("Hacking SPS to baseline");
-                    naluBuffer = patchH264Sps(decodeUnitData, decodeUnitLength, 66);
-                    savedSps = patchH264Sps(decodeUnitData, decodeUnitLength, 100);
-                }
-                else {
-                    naluBuffer = patchH264Sps(decodeUnitData, decodeUnitLength, 0);
-                }
-
                 // Batch this to submit together with other CSD per AOSP docs
-                spsBuffers.add(naluBuffer);
+                spsBuffers.add(patchH264Sps(decodeUnitData, decodeUnitLength));
                 return MoonBridge.DR_OK;
             }
             else if (decodeUnitType == MoonBridge.BUFFER_TYPE_VPS) {
@@ -2625,16 +2581,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // Remember that we submitted CSD globally for this MediaCodec instance
         submittedCsd = true;
-
-        if (needsBaselineSpsHack) {
-            needsBaselineSpsHack = false;
-
-            if (!replaySps()) {
-                return CSD_FAILED;
-            }
-
-            LimeLog.info("SPS replay complete");
-        }
 
         return CSD_SUBMITTED;
     }
@@ -3034,34 +2980,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return sb.toString();
-    }
-
-    /**
-     * Re-submits the saved SPS with High profile restored, completing the baseline SPS hack.
-     *
-     * <p>Some decoders reject a High profile SPS at configuration time but accept it once
-     * running, so configuration is done with a doctored baseline SPS and the real one is replayed
-     * here immediately afterwards.
-     *
-     * @return true if the patched SPS was queued
-     */
-    private boolean replaySps() {
-        // Gone if a codec recovery cleared it. The host sends a new SPS with the next IDR frame.
-        if (savedSps == null) {
-            return false;
-        }
-
-        if (!fetchNextInputBuffer()) {
-            return false;
-        }
-
-        nextInputBuffer.put(savedSps);
-
-        // No need for the SPS anymore
-        savedSps = null;
-
-        // Queue the new SPS
-        return queueNextInputBuffer(0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
     }
 
     /**
