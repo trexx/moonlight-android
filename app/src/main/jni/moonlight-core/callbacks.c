@@ -91,12 +91,8 @@ JNIEnv* GetThreadEnv(void) {
     // Create the TLS slot now that we're safely in a pthread
     pthread_once(&JniEnvKeyInitOnce, JniEnvKeyInit);
 
-    // Try the TLS to see if we already have a JNIEnv
-    env = pthread_getspecific(JniEnvKey);
-    if (env)
-        return env;
-
-    // This is the thread's first JNI call, so attach now
+    // This is the thread's first JNI call, or its first since an exception detached it, so attach
+    // now. Any JNIEnv left in the TLS slot died with that detach, which is why it is not reused.
     (*JVM)->AttachCurrentThread(JVM, &env, NULL);
 
     // Write our JNIEnv to TLS, so we detach before dying
@@ -172,7 +168,8 @@ int BridgeDrSetup(int videoFormat, int width, int height, int redrawRate, void* 
         return err;
     }
 
-    // Use a 32K frame buffer that will increase if needed
+    // Only parameter sets go through this buffer, and each arrives in an entry that fits in one RTP
+    // packet: about 1.4 KB at most, so 32K never has to grow.
     DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, 32768));
 
     return 0;
@@ -299,12 +296,6 @@ int BridgeDrSubmitDecodeUnit(PDECODE_UNIT decodeUnit) {
     JNIEnv* env = GetThreadEnv();
     int ret;
     int picDataLength = 0;
-
-    // Increase the size of our frame data buffer if our frame won't fit
-    if ((*env)->GetArrayLength(env, DecodedFrameBuffer) < decodeUnit->fullLength) {
-        (*env)->DeleteGlobalRef(env, DecodedFrameBuffer);
-        DecodedFrameBuffer = (*env)->NewGlobalRef(env, (*env)->NewByteArray(env, decodeUnit->fullLength));
-    }
 
     PLENTRY currentEntry;
 
@@ -490,6 +481,12 @@ void BridgeClSetHdrMode(bool enabled) {
     }
 
     (*env)->CallStaticVoidMethod(env, GlobalBridgeClass, BridgeClSetHdrModeMethod, enabled, hdrMetadataByteArray);
+
+    // This thread never returns to Java, so nothing else frees the reference before the stream ends
+    if (hdrMetadataByteArray != NULL) {
+        (*env)->DeleteLocalRef(env, hdrMetadataByteArray);
+    }
+
     if ((*env)->ExceptionCheck(env)) {
         // We will crash here
         (*JVM)->DetachCurrentThread(JVM);

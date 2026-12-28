@@ -2906,7 +2906,7 @@ themselves, and a wrong thread hop fails silently, so these need looking at rath
 
 ---
 
-## 34. moonlight-common-c `bf0fe07`, then `10f876b`
+## 34. moonlight-common-c `bf0fe07`, then `10f876b`, then `44e770a`
 
 84 upstream commits past `41cedb8`, with enet `dc2b340` and nanors `5438d0e`. Builds for both ABIs
 with no compiler warnings and passes the unit tests; not yet run on either box. Patches 0004 and
@@ -2990,6 +2990,23 @@ There is no separate box check. Sunshine sends these attributes as plain decimal
 exactly as before, so §34's stream-start check covers both commits. common-c logs nothing about
 the negotiated encryption, so a host sending a malformed value would show no symptom here beyond
 its video and audio arriving unencrypted.
+
+### Follow-up: `44e770a`
+
+Thirteen more upstream commits, also taken before any of the above had run on a box, so the checks
+above cover all three pins. Only one changes what this app does at runtime. The rest are warning
+fixes, CI, pairing and server identity code that is a stub under Mbed TLS, and a nanors update
+(`5c1685d`) to files this fork does not compile.
+
+**`44e770a`: the wait for late audio now works.** When an audio block cannot be recovered and the
+host has sent packets out of order before, common-c waits for stragglers before skipping ahead. The
+limit added milliseconds to microseconds, so it was about 10 ms instead of 30 ms and had already
+passed by the time the next block arrived. It can now hold audio for up to about 10 ms longer. A
+link without loss, or one that never reorders packets, never waits.
+
+- [ ] **Audio on a lossy link.** Stream over Wi-Fi far from the access point, or with loss and
+      reordering added on the host's network. Expect the same number of dropouts or fewer. If sound
+      falls behind the picture after a burst of loss, and stays behind, report it upstream.
 
 ### Follow-up: building less of it
 
@@ -3349,6 +3366,24 @@ new window, and the menu's dialog is already a layer over the video for as long 
       connection spinner, as in section 40. Once the stream is up, the label lists it without the
       battery having to move, under its own player number. Cabled on the wired GIP path, it shows
       within a couple of seconds of being claimed.
+
+---
+
+## 42. The native parameter set buffer no longer grows
+
+Picture data stopped using the bridge's Java `byte[]` in section 15, but the array still grew to the
+size of the largest frame. Each time a frame set a new size record, the receive thread allocated
+and zeroed a new array, and the old one stayed in memory until the stream ended, because a native
+thread's local references are only freed when it detaches. The array now stays at 32 KB. Parameter
+sets are all that use it, and each fits in one RTP packet.
+
+This removes one JNI call per frame and those allocations. The saving was not measured.
+
+- [ ] **H.264 and HEVC still start and recover**, on both boxes. Parameter sets reach the decoder at
+      stream start and with every IDR frame, so force some by dropping packets as in section 16. AV1
+      never uses this buffer.
+- [ ] **The Java heap stays flat.** Compare `dumpsys meminfo <package>` a minute into a stream and
+      again after ten minutes with some high-motion scenes.
 
 ---
 
