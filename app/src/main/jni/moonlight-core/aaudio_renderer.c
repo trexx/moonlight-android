@@ -53,8 +53,16 @@ typedef struct {
     // disconnect. From then on nativeEnqueue() drops everything and the session is silent; nothing
     // reads this from Java any more, and no renderer swap follows it.
     _Atomic bool dead;
-    _Atomic bool recovering;
     _Atomic uint32_t droppedBuffers;
+
+    // Hands the stream and this struct between recoverThread() and destroyRenderer(). Both flags
+    // are guarded by the lock, which is only ever held for the flags themselves: closing a stream
+    // waits for its callbacks, so holding it across AAudio calls would deadlock with
+    // errorCallback(). The data callback never touches any of this.
+    pthread_mutex_t lifecycleLock;
+    pthread_cond_t recoveryDone;
+    bool recovering;
+    bool closing;
 } AAudioRenderer;
 
 // AAudioStreamBuilder_setChannelMask() arrived in API 32, above our minSdk of 30, so the NDK
@@ -174,7 +182,11 @@ static void* recoverThread(void* userData) {
              AAudioStream_getBufferSizeInFrames(ctx->stream));
     }
 
-    atomic_store_explicit(&ctx->recovering, false, memory_order_release);
+    // Last use of ctx: destroyRenderer() may free it as soon as the lock is released.
+    pthread_mutex_lock(&ctx->lifecycleLock);
+    ctx->recovering = false;
+    pthread_cond_signal(&ctx->recoveryDone);
+    pthread_mutex_unlock(&ctx->lifecycleLock);
     return NULL;
 }
 
@@ -189,22 +201,51 @@ static void errorCallback(AAudioStream* stream, void* userData, aaudio_result_t 
         return;
     }
 
-    bool expected = false;
-    if (!atomic_compare_exchange_strong_explicit(&ctx->recovering, &expected, true,
-                                                 memory_order_acq_rel, memory_order_relaxed)) {
-        // A recovery is already in flight
-        return;
+    pthread_mutex_lock(&ctx->lifecycleLock);
+
+    // Nothing to do if a recovery is already in flight, or if the renderer is being torn down
+    if (!ctx->recovering && !ctx->closing) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, recoverThread, ctx) == 0) {
+            pthread_detach(thread);
+            ctx->recovering = true;
+        }
+        else {
+            LOGE("Unable to spawn AAudio recovery thread");
+            atomic_store_explicit(&ctx->dead, true, memory_order_release);
+        }
     }
 
-    pthread_t thread;
-    if (pthread_create(&thread, NULL, recoverThread, ctx) != 0) {
-        LOGE("Unable to spawn AAudio recovery thread");
-        atomic_store_explicit(&ctx->dead, true, memory_order_release);
-        atomic_store_explicit(&ctx->recovering, false, memory_order_release);
-        return;
+    pthread_mutex_unlock(&ctx->lifecycleLock);
+}
+
+// Stops the stream and frees the renderer, once no recovery is using either.
+//
+// Leaving a stream switches the display mode back, which disconnects the audio output at the same
+// moment as the session is torn down. This used to free ctx while recoverThread() was still
+// reopening the stream: the replacement then played from freed memory, and the next disconnect
+// crashed the app (seen on the Shield TV, 2026-12-29).
+static void destroyRenderer(AAudioRenderer* ctx) {
+    // After this no recovery is running and errorCallback() will not start another. The wait is
+    // for at most one reopen, measured at 20 to 400 ms on the Shield, and only when a disconnect
+    // coincides with the close.
+    pthread_mutex_lock(&ctx->lifecycleLock);
+    ctx->closing = true;
+    while (ctx->recovering) {
+        pthread_cond_wait(&ctx->recoveryDone, &ctx->lifecycleLock);
+    }
+    pthread_mutex_unlock(&ctx->lifecycleLock);
+
+    // Stop the callbacks before anything they touch goes away.
+    if (ctx->stream != NULL) {
+        AAudioStream_requestStop(ctx->stream);
+        AAudioStream_close(ctx->stream);
     }
 
-    pthread_detach(thread);
+    pthread_cond_destroy(&ctx->recoveryDone);
+    pthread_mutex_destroy(&ctx->lifecycleLock);
+    free(ctx->ring);
+    free(ctx);
 }
 
 // Sizes a freshly opened stream's buffer down to the low-latency target.
@@ -295,17 +336,25 @@ Java_com_limelight_binding_audio_NativeAAudioRenderer_nativeSetup(
     // Must be set before openStream(), which sizes the buffer against it.
     ctx->samplesPerFrame = samplesPerFrame;
 
+    pthread_mutex_init(&ctx->lifecycleLock, NULL);
+    pthread_cond_init(&ctx->recoveryDone, NULL);
+
     aaudio_result_t result = openStream(ctx, AAUDIO_SHARING_MODE_EXCLUSIVE);
     if (result != AAUDIO_OK) {
         result = openStream(ctx, AAUDIO_SHARING_MODE_SHARED);
         if (result != AAUDIO_OK) {
-            free(ctx);
+            destroyRenderer(ctx);
             return 0;
         }
     }
 
     // openStream() has already sized the stream buffer; this is only needed for the ring below.
     int32_t burstFrames = AAudioStream_getFramesPerBurst(ctx->stream);
+
+    // Read for the log line now: once the stream is started, a disconnect lets recoverThread()
+    // replace ctx->stream at any moment.
+    int32_t bufferFrames = AAudioStream_getBufferSizeInFrames(ctx->stream);
+    bool exclusive = AAudioStream_getSharingMode(ctx->stream) == AAUDIO_SHARING_MODE_EXCLUSIVE;
 
     // The ring only needs to cover jitter between the decode thread and the callback. Keeping it
     // small is what bounds added latency, since a full ring makes the producer drop.
@@ -319,27 +368,21 @@ Java_com_limelight_binding_audio_NativeAAudioRenderer_nativeSetup(
     ctx->ring = (int16_t*)calloc(ctx->ringCapacity, sizeof(int16_t));
     if (ctx->ring == NULL) {
         LOGE("Failed to allocate AAudio ring buffer");
-        AAudioStream_close(ctx->stream);
-        free(ctx);
+        destroyRenderer(ctx);
         return 0;
     }
 
     result = AAudioStream_requestStart(ctx->stream);
     if (result != AAUDIO_OK) {
         LOGE("AAudioStream_requestStart failed: %s", resultText(result));
-        AAudioStream_close(ctx->stream);
-        free(ctx->ring);
-        free(ctx);
+        destroyRenderer(ctx);
         return 0;
     }
 
     LOGI("AAudio stream started: %d ch (mask 0x%x), %d Hz, %d frame burst, %d frame buffer, "
          "%s mode, ring %u samples",
-         channelCount, channelMask, sampleRate, burstFrames,
-         AAudioStream_getBufferSizeInFrames(ctx->stream),
-         AAudioStream_getSharingMode(ctx->stream) == AAUDIO_SHARING_MODE_EXCLUSIVE
-                 ? "exclusive" : "shared",
-         ctx->ringCapacity);
+         channelCount, channelMask, sampleRate, burstFrames, bufferFrames,
+         exclusive ? "exclusive" : "shared", ctx->ringCapacity);
 
     return (jlong)(intptr_t)ctx;
 }
@@ -393,18 +436,10 @@ Java_com_limelight_binding_audio_NativeAAudioRenderer_nativeCleanup(
         return;
     }
 
-    // Stop the callback before anything it touches goes away.
-    if (ctx->stream != NULL) {
-        AAudioStream_requestStop(ctx->stream);
-        AAudioStream_close(ctx->stream);
-        ctx->stream = NULL;
-    }
-
     uint32_t dropped = atomic_load_explicit(&ctx->droppedBuffers, memory_order_relaxed);
     if (dropped != 0) {
         LOGW("Dropped %u audio buffers due to ring buffer overrun", dropped);
     }
 
-    free(ctx->ring);
-    free(ctx);
+    destroyRenderer(ctx);
 }

@@ -350,6 +350,12 @@ it is switched on.
       recovery fails there is now no second line of defence: the session stays silent until the
       user turns the setting off. That is deliberate, but it makes this path the one that has
       to work.
+- [ ] Setting on, **leave a stream and start another, ten times**, on the Shield with a display
+      mode switch in play. Leaving switches the mode back, which disconnects the audio output just
+      as the session is torn down. On 2026-12-29 that crashed the app once in five exits
+      (`Fatal signal 11`, fault address `0x30`, thread `AudioTrack`), because cleanup freed the
+      renderer while the recovery thread was still reopening the stream. Cleanup now waits for it.
+      Must hold: no crash, and leaving does not feel slower.
 - [ ] Setting on, **surround below Android 12L** (API 32) if such a device is available:
       must fall back to AudioTrack rather than opening a stream with an undefined layout.
 - [ ] Under load — packet loss, decoder pressure — audio does not stutter. Two independent
