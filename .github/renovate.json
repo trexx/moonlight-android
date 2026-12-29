@@ -21,14 +21,14 @@
       "automerge": false
     },
     {
-      "description": "Mbed TLS stays on the 3.6 LTS line. 4.x moves the crypto into a separate TF-PSA-Crypto tree, while Android.mk and moonlight_mbedtls_config.h are written for 3.6's layout, so moving to it is its own piece of work.",
+      "description": "TF-PSA-Crypto (Mbed TLS 4.1's crypto) stays on the 1.1 LTS line, supported until March 2029. The build of a bump fails on purpose until tf-psa-crypto-generated/ is refreshed from the same release; moonlight-core/Build.txt has the steps.",
       "matchManagers": [
         "git-submodules"
       ],
       "matchDepNames": [
-        "app/src/main/jni/moonlight-core/mbedtls"
+        "app/src/main/jni/moonlight-core/tf-psa-crypto"
       ],
-      "allowedVersions": "<3.7.0"
+      "allowedVersions": "<1.2.0"
     }
   ]
 }

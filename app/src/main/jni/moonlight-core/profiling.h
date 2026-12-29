@@ -12,7 +12,7 @@
 // a debug-build workflow anyway, and ndk-build silently reuses stale objects when only flags
 // change - clear app/build/intermediates/cxx after editing the switches below.
 //
-// NB: only this fork's own native files are instrumented. moonlight-common-c, libusb and mbedtls
+// NB: only this fork's own native files are instrumented. moonlight-common-c, libusb and tf-psa-crypto
 // are submodules tracking upstream, and patching them would mean carrying the patches forever.
 // For anything inside the stream core, use the stats MoonBridge already exports
 // (getRTPVideoStats, getRTPAudioStats, getEstimatedRttInfo) instead.

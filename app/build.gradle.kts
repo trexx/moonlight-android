@@ -184,8 +184,8 @@ android {
         }
     }
 
-    // ndk-build rather than CMake: the vendored moonlight-common-c, libusb and mbedtls trees all
-    // ship Android.mk files, and converting them would mean maintaining a fork of each.
+    // ndk-build rather than CMake: libusb ships only Android.mk files for Android, and this project's
+    // own cover moonlight-common-c and TF-PSA-Crypto. Gradle takes one native build system per module.
     externalNativeBuild {
         ndkBuild {
             path = file("src/main/jni/Android.mk")
