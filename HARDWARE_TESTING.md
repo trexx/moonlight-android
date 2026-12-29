@@ -2297,10 +2297,9 @@ Upstream disabled the SPS `level_idc` and constraint-flag rewrites on Oreo and l
 `68adf9ec` (2026-09-01). **That change is deliberately not taken here.** This section records why,
 and the one measurement that would settle whether it is safe to take.
 
-The constraint-flag half is provably dead in this fork and needs no test:
-`doProfileSpecificSpsPatching()` only sets flags 4 and 5 when `constrainedHighProfile` is true,
-and `MediaCodecHelper.constrainedHighProfilePrefixes` contains exactly one entry, `omx.intel` —
-an x86 decoder, in a build whose `abiFilters` are `arm64-v8a` and `armeabi-v7a`. It cannot fire.
+The constraint-flag half needs no test. Setting flags 4 and 5 was only for `omx.intel`, an x86
+decoder that this ARM-only build can never meet, and has been removed. Clearing them stays, on every
+device, as it always has here.
 
 The `level_idc` half is the live one, and it is narrower than it looks. Three conditions must all
 hold before it runs:

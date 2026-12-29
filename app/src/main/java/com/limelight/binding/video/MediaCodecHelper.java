@@ -42,11 +42,8 @@ public class MediaCodecHelper {
     private static final List<String> preferredDecoders;
 
     private static final List<String> blacklistedDecoderPrefixes;
-    private static final List<String> spsFixupBitstreamFixupDecoderPrefixes;
     private static final List<String> blacklistedAdaptivePlaybackPrefixes;
-    private static final List<String> baselineProfileHackPrefixes;
     private static final List<String> directSubmitPrefixes;
-    private static final List<String> constrainedHighProfilePrefixes;
     private static final List<String> whitelistedHevcDecoders;
     private static final List<String> refFrameInvalidationAvcPrefixes;
     private static final List<String> refFrameInvalidationHevcPrefixes;
@@ -75,7 +72,6 @@ public class MediaCodecHelper {
         directSubmitPrefixes.add("omx.qcom");
         directSubmitPrefixes.add("omx.sec");
         directSubmitPrefixes.add("omx.exynos");
-        directSubmitPrefixes.add("omx.intel");
         directSubmitPrefixes.add("omx.brcm");
         directSubmitPrefixes.add("omx.TI");
         directSubmitPrefixes.add("omx.arc");
@@ -118,26 +114,10 @@ public class MediaCodecHelper {
     }
     
     static {
-        // If a decoder qualifies for reference frame invalidation,
-        // these entries will be ignored for those decoders.
-        spsFixupBitstreamFixupDecoderPrefixes = new LinkedList<>();
-        spsFixupBitstreamFixupDecoderPrefixes.add("omx.nvidia");
-        spsFixupBitstreamFixupDecoderPrefixes.add("omx.qcom");
-        spsFixupBitstreamFixupDecoderPrefixes.add("omx.brcm");
-
-        baselineProfileHackPrefixes = new LinkedList<>();
-        baselineProfileHackPrefixes.add("omx.intel");
-
         blacklistedAdaptivePlaybackPrefixes = new LinkedList<>();
-        // The Intel decoder on Lollipop on Nexus Player would increase latency badly
-        // if adaptive playback was enabled so let's avoid it to be safe.
-        blacklistedAdaptivePlaybackPrefixes.add("omx.intel");
         // The MediaTek decoder crashes at 1080p when adaptive playback is enabled
         // on some Android TV devices with HEVC only.
         blacklistedAdaptivePlaybackPrefixes.add("omx.mtk");
-
-        constrainedHighProfilePrefixes = new LinkedList<>();
-        constrainedHighProfilePrefixes.add("omx.intel");
     }
 
     static {
@@ -629,37 +609,12 @@ public class MediaCodecHelper {
     }
 
     /**
-     * @return true if the SPS should advertise Constrained High Profile, which tells the decoder
-     *         not to buffer for B-frames that this stream never contains
-     */
-    public static boolean decoderNeedsConstrainedHighProfile(String decoderName) {
-        return isDecoderInList(constrainedHighProfilePrefixes, decoderName);
-    }
-
-    /**
      * @return true if decode units can be submitted straight from the network receive thread,
      *         skipping a thread hop. Only safe on decoders whose input buffer latency is low
      *         enough that blocking the receive thread doesn't cost packet loss.
      */
     public static boolean decoderCanDirectSubmit(String decoderName) {
         return isDecoderInList(directSubmitPrefixes, decoderName) && !isExynos4Device();
-    }
-
-    /**
-     * @return true if the SPS must be rewritten with explicit bitstream restrictions. Without
-     *         them these decoders buffer frames for reordering that will never come, adding
-     *         latency the stream doesn't need.
-     */
-    public static boolean decoderNeedsSpsBitstreamRestrictions(String decoderName) {
-        return isDecoderInList(spsFixupBitstreamFixupDecoderPrefixes, decoderName);
-    }
-
-    /**
-     * @return true if the decoder rejects a High profile SPS at configuration time and must be
-     *         configured with a baseline SPS, then given the real one once running
-     */
-    public static boolean decoderNeedsBaselineSpsHack(String decoderName) {
-        return isDecoderInList(baselineProfileHackPrefixes, decoderName);
     }
 
     /**
