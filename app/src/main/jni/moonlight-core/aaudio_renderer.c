@@ -55,13 +55,14 @@ typedef struct {
     _Atomic bool dead;
     _Atomic uint32_t droppedBuffers;
 
-    // Hands the stream and this struct between recoverThread() and destroyRenderer(). Both flags
+    // Hands the stream and this struct between recoverThread() and destroyRenderer(). The flags
     // are guarded by the lock, which is only ever held for the flags themselves: closing a stream
     // waits for its callbacks, so holding it across AAudio calls would deadlock with
     // errorCallback(). The data callback never touches any of this.
     pthread_mutex_t lifecycleLock;
     pthread_cond_t recoveryDone;
     bool recovering;
+    bool disconnectedAgain; // The replacement went too, before its recovery had finished
     bool closing;
 } AAudioRenderer;
 
@@ -137,12 +138,8 @@ static aaudio_data_callback_result_t dataCallback(AAudioStream* stream, void* us
 
 static aaudio_result_t openStream(AAudioRenderer* ctx, aaudio_sharing_mode_t sharingMode);
 
-// Runs on a detached thread because AAudio forbids closing or stopping a stream from inside its
-// own error callback. A route change (HDMI replug, switching to a soundbar, Bluetooth connect)
-// disconnects the stream, and without this the audio would stop permanently.
-static void* recoverThread(void* userData) {
-    AAudioRenderer* ctx = (AAudioRenderer*)userData;
-
+// Replaces the disconnected stream. Only recoverThread() may call this.
+static void reopenStream(AAudioRenderer* ctx) {
     AAudioStream* oldStream = ctx->stream;
     if (oldStream != NULL) {
         AAudioStream_requestStop(oldStream);
@@ -181,12 +178,32 @@ static void* recoverThread(void* userData) {
         LOGI("Recovered AAudio stream after device disconnect: %d frame buffer",
              AAudioStream_getBufferSizeInFrames(ctx->stream));
     }
+}
 
-    // Last use of ctx: destroyRenderer() may free it as soon as the lock is released.
-    pthread_mutex_lock(&ctx->lifecycleLock);
-    ctx->recovering = false;
-    pthread_cond_signal(&ctx->recoveryDone);
-    pthread_mutex_unlock(&ctx->lifecycleLock);
+// Runs on a detached thread because AAudio forbids closing or stopping a stream from inside its
+// own error callback. A route change (HDMI replug, switching to a soundbar, Bluetooth connect)
+// disconnects the stream, and without this the audio would stop permanently.
+static void* recoverThread(void* userData) {
+    AAudioRenderer* ctx = (AAudioRenderer*)userData;
+    bool again;
+
+    // A display mode switch disconnects the audio twice, and the second one can land on the
+    // replacement before this thread is done: 0 to 2 ms apart on the Shield TV. Going round again
+    // is what keeps that from leaving the session silent. A failed reopen is not retried.
+    do {
+        reopenStream(ctx);
+
+        pthread_mutex_lock(&ctx->lifecycleLock);
+        again = ctx->disconnectedAgain && !ctx->closing && ctx->stream != NULL;
+        ctx->disconnectedAgain = false;
+        if (!again) {
+            ctx->recovering = false;
+            pthread_cond_signal(&ctx->recoveryDone);
+        }
+        // Unless going round again, the last use of ctx: destroyRenderer() may free it from here.
+        pthread_mutex_unlock(&ctx->lifecycleLock);
+    } while (again);
+
     return NULL;
 }
 
@@ -203,8 +220,11 @@ static void errorCallback(AAudioStream* stream, void* userData, aaudio_result_t 
 
     pthread_mutex_lock(&ctx->lifecycleLock);
 
-    // Nothing to do if a recovery is already in flight, or if the renderer is being torn down
-    if (!ctx->recovering && !ctx->closing) {
+    if (ctx->recovering) {
+        // Left to the recovery already in flight, which checks this before it finishes
+        ctx->disconnectedAgain = true;
+    }
+    else if (!ctx->closing) {
         pthread_t thread;
         if (pthread_create(&thread, NULL, recoverThread, ctx) == 0) {
             pthread_detach(thread);
