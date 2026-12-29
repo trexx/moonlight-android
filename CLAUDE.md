@@ -324,7 +324,7 @@ Renovate manages `gradle`, `gradle-wrapper` and `github-actions` updates and ope
 not hand-bump routinely — let Renovate propose it so CI validates the change in isolation. Major
 version bumps of the test framework or build plugins in particular belong in their own PR.
 
-It also proposes the three native submodules (`git-submodules`), but never automerges them, which
+It also proposes the four native submodules (`git-submodules`), but never automerges them, which
 `.github/renovate.json` enforces over the shared preset's digest and minor automerge. A green
 build says only that the patches still apply and the code compiles; the per-packet receive path
 and the crypto need the hardware checks in `HARDWARE_TESTING.md`, and a `moonlight-common-c` bump
@@ -332,7 +332,8 @@ needs the same upstream review as any other. libusb and TF-PSA-Crypto follow rel
 Renovate reads from the `branch` line in `.gitmodules`: keep that line equal to the checked-out
 tag when moving either by hand. TF-PSA-Crypto, the crypto half of Mbed TLS 4.1, is held to the 1.1
 LTS line, and its bumps fail to build until the generated files are refreshed
-(`moonlight-core/Build.txt`).
+(`moonlight-core/Build.txt`). mini-sps-patcher has no tags, so its latest
+commit is proposed; stream H.264 on both boxes before merging one.
 
 The JDK, NDK and `compileSdk` have no Renovate datasource and are bumped by hand.
 

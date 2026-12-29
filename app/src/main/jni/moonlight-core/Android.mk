@@ -109,6 +109,9 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    moonlight-common-c/enet/peer.c \
                    moonlight-common-c/enet/protocol.c \
                    moonlight-common-c/enet/unix.c \
+                   mini-sps-patcher/sps_patcher.c \
+                   mini-sps-patcher/h264bitstream/h264_nal.c \
+                   mini-sps-patcher/h264bitstream/h264_stream.c \
                    simplejni.c \
                    callbacks.c \
                    minisdl.c \
@@ -120,6 +123,7 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/moonlight-common-c/enet/include \
                     $(LOCAL_PATH)/moonlight-common-c/nanors/deps \
                     $(LOCAL_PATH)/moonlight-common-c/nanors/deps/obl \
                     $(LOCAL_PATH)/moonlight-common-c/src \
+                    $(LOCAL_PATH)/mini-sps-patcher \
 
 LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DLC_ANDROID -DHAVE_CLOCK_GETTIME=1 -DUSE_MBEDTLS
 
@@ -128,12 +132,12 @@ LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DLC_ANDROID -DHAVE_CLOCK_GETTIME=1 -DUSE_MBED
 # 10f876b, nearly all of them common-c, enet and nanors, the rest the glue's own Bridge* and SDL_*
 # helpers - and an exported symbol is a GC root, so release builds' --gc-sections (the NDK adds
 # it whenever APP_OPTIM is release, alongside -ffunction-sections) could drop none of them. Hidden,
-# the linker removes whatever the 33 JNI functions cannot reach: LiTestClientConnectivity, the
+# the linker removes whatever the JNI functions cannot reach: LiTestClientConnectivity, the
 # pairing and key-generation stubs in PlatformCrypto.c (PltGenerateRsaPrivateKey, PltSignData and
 # the rest, whose only caller was Pairing.c), LiPollNextVideoFrame, and input senders Java has no
 # binding for, such as LiSendPenEvent. Measured on the stripped release library: 460,344 to
 # 408,304 bytes on arm64-v8a, 344,124 to 308,424 on armeabi-v7a, and the dynamic symbol table
-# down from 390 entries to the 33 JNI functions.
+# down from 390 entries to the 33 JNI functions there were at the time.
 #
 # Safe because every JNI function is declared JNIEXPORT, which the NDK's jni.h defines as
 # visibility("default"), and nothing else loads this library: there is no JNI_OnLoad and no

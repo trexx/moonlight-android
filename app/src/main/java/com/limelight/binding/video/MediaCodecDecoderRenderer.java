@@ -8,10 +8,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.jcodec.codecs.h264.H264Utils;
-import org.jcodec.codecs.h264.io.model.SeqParameterSet;
-import org.jcodec.codecs.h264.io.model.VUIParameters;
-
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
 import com.limelight.R;
@@ -113,9 +109,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private Thread rendererThread;
 
     // Device quirks resolved from MediaCodecHelper; see the corresponding methods there
-    private boolean needsSpsBitstreamFixup, isExynos4;
     private boolean adaptivePlayback, directSubmit, fusedIdrFrame;
-    private boolean constrainedHighProfile;
     private boolean refFrameInvalidationAvc, refFrameInvalidationHevc, refFrameInvalidationAv1;
     private byte optimalSlicesPerFrame;
     private boolean refFrameInvalidationActive;
@@ -160,9 +154,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private MediaFormat inputFormat;
     private MediaFormat outputFormat;
     private MediaFormat configuredFormat;
-
-    private boolean needsBaselineSpsHack;
-    private SeqParameterSet savedSps;
 
     // First exception seen, held back briefly in case a more informative one follows: the initial
     // failure is often a generic IllegalStateException while the real cause surfaces moments later
@@ -791,24 +782,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (initialWidth > 4096 || initialHeight > 4096) {
                 LimeLog.severe("> 4K streaming only supported on HEVC");
                 return -1;
-            }
-
-            // These fixups only apply to H264 decoders
-            needsSpsBitstreamFixup = MediaCodecHelper.decoderNeedsSpsBitstreamRestrictions(selectedDecoderInfo.getName());
-            needsBaselineSpsHack = MediaCodecHelper.decoderNeedsBaselineSpsHack(selectedDecoderInfo.getName());
-            constrainedHighProfile = MediaCodecHelper.decoderNeedsConstrainedHighProfile(selectedDecoderInfo.getName());
-            isExynos4 = MediaCodecHelper.isExynos4Device();
-            if (needsSpsBitstreamFixup) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs SPS bitstream restrictions fixup");
-            }
-            if (needsBaselineSpsHack) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs baseline SPS hack");
-            }
-            if (constrainedHighProfile) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" needs constrained high profile");
-            }
-            if (isExynos4) {
-                LimeLog.info("Decoder "+selectedDecoderInfo.getName()+" is on Exynos 4");
             }
 
             refFrameInvalidationActive = refFrameInvalidationAvc;
@@ -2241,27 +2214,77 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     /**
-     * Rewrites the SPS constraint flags to advertise Constrained High Profile where that helps.
+     * Applies this decoder's workarounds to an H.264 SPS.
      *
-     * <p>Telling the decoder there will be no B-frames lets it stop buffering for reordering,
-     * which is worth a frame or two of latency — but only on decoders confirmed to handle it, so
-     * the flags are explicitly cleared everywhere else rather than left at their defaults.
+     * <p>Runs once per SPS, so only on IDR frames of an H.264 stream. The parsing and rewriting are
+     * done natively by mini-sps-patcher, which the other Moonlight clients also use.
+     *
+     * @return the patched SPS with its start code, or an unmodified copy if it could not be parsed
      */
-    private void doProfileSpecificSpsPatching(SeqParameterSet sps) {
-        // Some devices benefit from setting constraint flags 4 & 5 to make this Constrained
-        // High Profile which allows the decoder to assume there will be no B-frames and
-        // reduce delay and buffering accordingly. Some devices (Marvell, Exynos 4) don't
-        // like it so we only set them on devices that are confirmed to benefit from it.
-        if (sps.profileIdc == 100 && constrainedHighProfile) {
-            LimeLog.info("Setting constraint set flags for constrained high profile");
-            sps.constraintSet4Flag = true;
-            sps.constraintSet5Flag = true;
+    private byte[] patchH264Sps(byte[] spsData, int spsLength) {
+        // In both of these, 0 leaves the host's value alone
+        int levelIdc = 0;
+        int numRefFrames = 0;
+
+        // Some decoders rely on H264 level to decide how many buffers are needed
+        // Since we only need one frame buffered, we'll set the level as low as we can
+        // for known resolution combinations. Reference frame invalidation may need
+        // these, so leave them be for those decoders.
+        if (!refFrameInvalidationActive) {
+            if (initialWidth <= 720 && initialHeight <= 480 && refreshRate <= 60) {
+                // Max 5 buffered frames at 720x480x60
+                LimeLog.info("Patching level_idc to 31");
+                levelIdc = 31;
+            }
+            else if (initialWidth <= 1280 && initialHeight <= 720 && refreshRate <= 60) {
+                // Max 5 buffered frames at 1280x720x60
+                LimeLog.info("Patching level_idc to 32");
+                levelIdc = 32;
+            }
+            else if (initialWidth <= 1920 && initialHeight <= 1080 && refreshRate <= 60) {
+                // Max 4 buffered frames at 1920x1080x64
+                LimeLog.info("Patching level_idc to 42");
+                levelIdc = 42;
+            }
+            else {
+                // Leave the profile alone (currently 5.0)
+            }
         }
-        else {
-            // Force the constraints unset otherwise (some may be set by default)
-            sps.constraintSet4Flag = false;
-            sps.constraintSet5Flag = false;
+
+        // TI OMAP4 requires a reference frame count of 1 to decode successfully. Exynos 4
+        // also requires this fixup.
+        //
+        // I'm doing this fixup for all devices because I haven't seen any devices that
+        // this causes issues for. At worst, it seems to do nothing and at best it fixes
+        // issues with video lag, hangs, and crashes.
+        //
+        // It does break reference frame invalidation, so we will not do that for decoders
+        // where we've enabled reference frame invalidation.
+        if (!refFrameInvalidationActive) {
+            LimeLog.info("Patching num_ref_frames in SPS");
+            numRefFrames = 1;
         }
+
+        // The SPS that comes in the current H264 bytestream doesn't set bitstream_restriction_flag
+        // or max_dec_frame_buffering which increases decoding latency on Tegra.
+        //
+        // Some devices throw errors if maxDecFrameBuffering < numRefFrames, so the patcher sets it
+        // to numRefFrames. The other restrictions are only filled in if the host sent none.
+        int flags = MoonBridge.H264_SPS_PATCH_FLAG_ADD_OR_PATCH_BITSTREAM_RESTRICTIONS;
+
+        // Clear constraint flags 4 & 5 in case the host set them. With High profile they mean
+        // Constrained High, which some decoders (Marvell, Exynos 4) don't like. Upstream stopped
+        // clearing them on Android 8 and later.
+        flags |= MoonBridge.H264_SPS_PATCH_FLAG_CLEAR_CONSTRAINT_FLAGS_4_5;
+
+        // The 0 keeps the host's profile
+        byte[] patchedSps = MoonBridge.patchH264Sps(spsData, spsLength, levelIdc, numRefFrames,
+                0, flags);
+        if (patchedSps == null) {
+            LimeLog.warning("Failed to patch H.264 SPS; passing it through unmodified");
+            return Arrays.copyOf(spsData, spsLength);
+        }
+        return patchedSps;
     }
 
     /**
@@ -2272,9 +2295,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * the data into the codec.
      *
      * <p>Parameter sets get special treatment. They are cached so they can be replayed after a
-     * codec restart, and on decoders with known quirks the SPS is parsed, patched and re-emitted
-     * — bitstream restrictions that some decoders need, and the baseline-profile hack for
-     * decoders that reject High profile at configuration time.
+     * codec restart, and an H.264 SPS is rewritten first so the decoder buffers as few frames as
+     * possible; see {@link #patchH264Sps}.
      *
      * @return {@code MoonBridge.DR_OK}, or {@code DR_NEED_IDR} to ask the host for a fresh IDR
      *         frame when the decoder has lost its state
@@ -2298,108 +2320,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (decodeUnitType == MoonBridge.BUFFER_TYPE_SPS && (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
                 numSpsIn++;
 
-                ByteBuffer spsBuf = ByteBuffer.wrap(decodeUnitData);
-                int startSeqLen = decodeUnitData[2] == 0x01 ? 3 : 4;
-
-                // Skip to the start of the NALU data
-                spsBuf.position(startSeqLen + 1);
-
-                // The H264Utils.readSPS function safely handles
-                // Annex B NALUs (including NALUs with escape sequences)
-                SeqParameterSet sps = H264Utils.readSPS(spsBuf);
-
-                // Some decoders rely on H264 level to decide how many buffers are needed
-                // Since we only need one frame buffered, we'll set the level as low as we can
-                // for known resolution combinations. Reference frame invalidation may need
-                // these, so leave them be for those decoders.
-                if (!refFrameInvalidationActive) {
-                    if (initialWidth <= 720 && initialHeight <= 480 && refreshRate <= 60) {
-                        // Max 5 buffered frames at 720x480x60
-                        LimeLog.info("Patching level_idc to 31");
-                        sps.levelIdc = 31;
-                    }
-                    else if (initialWidth <= 1280 && initialHeight <= 720 && refreshRate <= 60) {
-                        // Max 5 buffered frames at 1280x720x60
-                        LimeLog.info("Patching level_idc to 32");
-                        sps.levelIdc = 32;
-                    }
-                    else if (initialWidth <= 1920 && initialHeight <= 1080 && refreshRate <= 60) {
-                        // Max 4 buffered frames at 1920x1080x64
-                        LimeLog.info("Patching level_idc to 42");
-                        sps.levelIdc = 42;
-                    }
-                    else {
-                        // Leave the profile alone (currently 5.0)
-                    }
-                }
-
-                // TI OMAP4 requires a reference frame count of 1 to decode successfully. Exynos 4
-                // also requires this fixup.
-                //
-                // I'm doing this fixup for all devices because I haven't seen any devices that
-                // this causes issues for. At worst, it seems to do nothing and at best it fixes
-                // issues with video lag, hangs, and crashes.
-                //
-                // It does break reference frame invalidation, so we will not do that for decoders
-                // where we've enabled reference frame invalidation.
-                if (!refFrameInvalidationActive) {
-                    LimeLog.info("Patching num_ref_frames in SPS");
-                    sps.numRefFrames = 1;
-                }
-
-                // Some older devices used to choke on a bitstream restrictions, so we won't provide them
-                // unless explicitly whitelisted. For newer devices, leave the bitstream restrictions present.
-                // The SPS that comes in the current H264 bytestream doesn't set bitstream_restriction_flag
-                // or max_dec_frame_buffering which increases decoding latency on Tegra.
-
-                // If the encoder didn't include VUI parameters in the SPS, add them now
-                if (sps.vuiParams == null) {
-                    LimeLog.info("Adding VUI parameters");
-                    sps.vuiParams = new VUIParameters();
-                }
-
-                // GFE 2.5.11 started sending bitstream restrictions
-                if (sps.vuiParams.bitstreamRestriction == null) {
-                    LimeLog.info("Adding bitstream restrictions");
-                    sps.vuiParams.bitstreamRestriction = new VUIParameters.BitstreamRestriction();
-                    sps.vuiParams.bitstreamRestriction.motionVectorsOverPicBoundariesFlag = true;
-                    sps.vuiParams.bitstreamRestriction.maxBytesPerPicDenom = 2;
-                    sps.vuiParams.bitstreamRestriction.maxBitsPerMbDenom = 1;
-                    sps.vuiParams.bitstreamRestriction.log2MaxMvLengthHorizontal = 16;
-                    sps.vuiParams.bitstreamRestriction.log2MaxMvLengthVertical = 16;
-                    sps.vuiParams.bitstreamRestriction.numReorderFrames = 0;
-                }
-                else {
-                    LimeLog.info("Patching bitstream restrictions");
-                }
-
-                // Some devices throw errors if maxDecFrameBuffering < numRefFrames
-                sps.vuiParams.bitstreamRestriction.maxDecFrameBuffering = sps.numRefFrames;
-
-                // log2_max_mv_length_horizontal and log2_max_mv_length_vertical are set to more
-                // conservative values by GFE 2.5.11. We'll let those values stand.
-
-                // If we need to hack this SPS to say we're baseline, do so now
-                if (needsBaselineSpsHack) {
-                    LimeLog.info("Hacking SPS to baseline");
-                    sps.profileIdc = 66;
-                    savedSps = sps;
-                }
-
-                // Patch the SPS constraint flags
-                doProfileSpecificSpsPatching(sps);
-
-                // The H264Utils.writeSPS function safely handles
-                // Annex B NALUs (including NALUs with escape sequences)
-                ByteBuffer escapedNalu = H264Utils.writeSPS(sps, decodeUnitLength);
-
-                // Construct the patched SPS
-                byte[] naluBuffer = new byte[startSeqLen + 1 + escapedNalu.limit()];
-                System.arraycopy(decodeUnitData, 0, naluBuffer, 0, startSeqLen + 1);
-                escapedNalu.get(naluBuffer, startSeqLen + 1, escapedNalu.limit());
-
                 // Batch this to submit together with other CSD per AOSP docs
-                spsBuffers.add(naluBuffer);
+                spsBuffers.add(patchH264Sps(decodeUnitData, decodeUnitLength));
                 return MoonBridge.DR_OK;
             }
             else if (decodeUnitType == MoonBridge.BUFFER_TYPE_VPS) {
@@ -2659,16 +2581,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // Remember that we submitted CSD globally for this MediaCodec instance
         submittedCsd = true;
-
-        if (needsBaselineSpsHack) {
-            needsBaselineSpsHack = false;
-
-            if (!replaySps()) {
-                return CSD_FAILED;
-            }
-
-            LimeLog.info("SPS replay complete");
-        }
 
         return CSD_SUBMITTED;
     }
@@ -3068,41 +2980,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return sb.toString();
-    }
-
-    /**
-     * Re-submits the saved SPS with High profile restored, completing the baseline SPS hack.
-     *
-     * <p>Some decoders reject a High profile SPS at configuration time but accept it once
-     * running, so configuration is done with a doctored baseline SPS and the real one is replayed
-     * here immediately afterwards.
-     *
-     * @return true if the patched SPS was queued
-     */
-    private boolean replaySps() {
-        if (!fetchNextInputBuffer()) {
-            return false;
-        }
-
-        // Write the Annex B header
-        nextInputBuffer.put(new byte[]{0x00, 0x00, 0x00, 0x01, 0x67});
-
-        // Switch the H264 profile back to high
-        savedSps.profileIdc = 100;
-
-        // Patch the SPS constraint flags
-        doProfileSpecificSpsPatching(savedSps);
-
-        // The H264Utils.writeSPS function safely handles
-        // Annex B NALUs (including NALUs with escape sequences)
-        ByteBuffer escapedNalu = H264Utils.writeSPS(savedSps, 128);
-        nextInputBuffer.put(escapedNalu);
-
-        // No need for the SPS anymore
-        savedSps = null;
-
-        // Queue the new SPS
-        return queueNextInputBuffer(0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
     }
 
     /**

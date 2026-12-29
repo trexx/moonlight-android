@@ -2295,10 +2295,9 @@ Upstream disabled the SPS `level_idc` and constraint-flag rewrites on Oreo and l
 `68adf9ec` (2026-09-01). **That change is deliberately not taken here.** This section records why,
 and the one measurement that would settle whether it is safe to take.
 
-The constraint-flag half is provably dead in this fork and needs no test:
-`doProfileSpecificSpsPatching()` only sets flags 4 and 5 when `constrainedHighProfile` is true,
-and `MediaCodecHelper.constrainedHighProfilePrefixes` contains exactly one entry, `omx.intel` —
-an x86 decoder, in a build whose `abiFilters` are `arm64-v8a` and `armeabi-v7a`. It cannot fire.
+The constraint-flag half needs no test. Setting flags 4 and 5 was only for `omx.intel`, an x86
+decoder that this ARM-only build can never meet, and has been removed. Clearing them stays, on every
+device, as it always has here.
 
 The `level_idc` half is the live one, and it is narrower than it looks. Three conditions must all
 hold before it runs:
@@ -2321,7 +2320,7 @@ and Amlogic is never added to `refFrameInvalidationAvcPrefixes` at all. `c2.amlo
 *"Not enabling HEVC RFI on unconfirmed Amlogic decoder"* path.
 
 So the exposure is exactly: **Homatics, H.264, 1080p60 or below.** On a 1080p60 panel that is the
-`sps.levelIdc = 42` branch.
+`levelIdc = 42` branch.
 
 What the hint buys, at 1080p (8160 macroblocks):
 
@@ -2379,8 +2378,8 @@ Run this out of curiosity about the decoder, or to close the question; not to un
 - [ ] **Confirm RFI is off**, which is what opens the gate: the absence of
       `will use reference frame invalidation` for the chosen decoder in logcat. If it is present,
       the patch is not running and the finding does not apply.
-- [ ] **Measure with and without.** Comment out the `sps.levelIdc = …` assignments in the SPS
-      handling in `MediaCodecDecoderRenderer.submitDecodeUnit()` — the first
+- [ ] **Measure with and without.** Comment out the `levelIdc = …` assignments in
+      `MediaCodecDecoderRenderer.patchH264Sps()` — the first
       `if (!refFrameInvalidationActive)` block, the one that logs `Patching level_idc`. Leave the
       second such block (`num_ref_frames`) and the VUI restrictions below it alone: those are what
       upstream keeps, so changing them would measure something else entirely. Compare
@@ -3407,6 +3406,24 @@ This removes one JNI call per frame and those allocations. The saving was not me
       never uses this buffer.
 - [ ] **The Java heap stays flat.** Compare `dumpsys meminfo <package>` a minute into a stream and
       again after ten minutes with some high-motion scenes.
+
+---
+
+## 43. H.264 headers are rewritten natively
+
+mini-sps-patcher replaced jcodec for the H.264 SPS workarounds, following upstream `a4295e96`. It is
+meant to make the same edits as before, including the two upstream no longer makes on Android 8 and
+later: the level (section 25) and clearing constraint flags 4 and 5. HEVC and AV1 never reach it.
+
+Set the video codec to H.264 for these. The end-of-stream summary shows which decoder was used.
+
+- [ ] **H.264 plays on both boxes**, at 1080p60 and at the box's highest resolution. A wrong header
+      shows as a black screen, a corrupt picture or a decoder exception.
+- [ ] **No `Failed to patch H.264 SPS` in the log.** The stream may still play with the header
+      unmodified, but with more latency on the Shield.
+- [ ] **Decoder latency is no higher than before**, comparing end-of-stream summaries from the
+      previous build and this one. The buffering limits in this header are what keep it low.
+- [ ] **It survives a new header mid-stream.** Force IDR frames by dropping packets as in section 16.
 
 ---
 

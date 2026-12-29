@@ -27,3 +27,7 @@
 	# commit); the v form is the one Renovate parses as semver. renovate.json holds it on the 1.1
 	# LTS line. A bump also needs tf-psa-crypto-generated/ refreshed, see moonlight-core/Build.txt.
 	branch = v1.1.2
+[submodule "app/src/main/jni/moonlight-core/mini-sps-patcher"]
+	path = app/src/main/jni/moonlight-core/mini-sps-patcher
+	url = https://github.com/cgutman/mini-sps-patcher.git
+	# No branch: it has no release tags, so Renovate proposes the latest commit, as for common-c.
