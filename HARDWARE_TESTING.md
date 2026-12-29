@@ -355,7 +355,9 @@ it is switched on.
       as the session is torn down. On 2026-12-29 that crashed the app once in five exits
       (`Fatal signal 11`, fault address `0x30`, thread `AudioTrack`), because cleanup freed the
       renderer while the recovery thread was still reopening the stream. Cleanup now waits for it.
-      Must hold: no crash, and leaving does not feel slower.
+      Must hold: no crash, and leaving does not feel slower. Sound must also be there in every one
+      of the ten: starting a stream disconnects the output twice, and a second disconnect landing
+      while the first was still being recovered used to be ignored, leaving the stream silent.
 - [ ] Setting on, **surround below Android 12L** (API 32) if such a device is available:
       must fall back to AudioTrack rather than opening a stream with an undefined layout.
 - [ ] Under load — packet loss, decoder pressure — audio does not stutter. Two independent
