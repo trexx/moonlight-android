@@ -14,7 +14,7 @@
   },
   "packageRules": [
     {
-      "description": "Native submodules are never automerged. They compile into the per-packet receive path and the crypto, which CI cannot measure; each bump needs the hardware checks in HARDWARE_TESTING.md. Overrides the shared preset's digest and minor automerge.",
+      "description": "Native submodules are never automerged. They compile into the per-packet receive path, the crypto and the H.264 header rewrite, which CI cannot measure; each bump needs the hardware checks in HARDWARE_TESTING.md. Overrides the shared preset's digest and minor automerge.",
       "matchManagers": [
         "git-submodules"
       ],

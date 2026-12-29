@@ -311,8 +311,6 @@ dependencies {
     // primitives that Android's providers do not expose.
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.bouncycastle.bcpkix)
-    // jcodec is used only to parse and rewrite H.264 SPS for the decoder bitstream fixups
-    implementation(libs.jcodec)
     implementation(libs.okhttp)
     // Battery and connection state for SHIELD controllers, which Android does not report
     implementation(libs.shield.controller.extensions)
