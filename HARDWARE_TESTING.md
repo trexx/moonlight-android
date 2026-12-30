@@ -3860,6 +3860,12 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
       unreachable. It shows as online within a second or so, not after several.
 - [ ] **At home**, the log's `Parallel poll for … returned address` still names the local address.
 
+### The client keeps its identity — both boxes
+
+- [ ] **Update over an installed version.** Every host is still paired.
+- [ ] **A fresh installation** pairs with a host, and is still paired after the app has been stopped and
+      started again.
+
 ---
 
 ## Hardware still needed

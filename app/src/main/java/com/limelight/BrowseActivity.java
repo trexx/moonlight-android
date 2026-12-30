@@ -3,6 +3,7 @@ package com.limelight;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -150,7 +151,11 @@ public class BrowseActivity extends Activity {
                 startComputerUpdates();
 
                 // Force a keypair to be generated early to avoid discovery delays
-                PlatformBinding.getCryptoProvider(BrowseActivity.this).getClientCertificate();
+                try {
+                    PlatformBinding.getCryptoProvider(BrowseActivity.this).getClientCertificate();
+                } catch (UncheckedIOException e) {
+                    // Logged already. The next request to a host tries again.
+                }
             }).start();
         }
 

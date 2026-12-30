@@ -9,6 +9,7 @@ import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.Reader;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.Proxy;
@@ -275,7 +276,12 @@ public class NvHTTP {
             throw new IOException(e);
         }
 
-        this.pm = new PairingManager(this, cryptoProvider);
+        try {
+            this.pm = new PairingManager(this, cryptoProvider);
+        } catch (UncheckedIOException e) {
+            // Our own certificate cannot be read. Every request needs it, so none can work now.
+            throw e.getCause();
+        }
     }
 
     /**
