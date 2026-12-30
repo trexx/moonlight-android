@@ -3177,7 +3177,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     /** {@inheritDoc} Builds a context for a newly claimed USB controller. */
     @Override
     public void deviceAdded(AbstractController controller) {
-        if (stopped) {
+        // The service reports every pad it has to a new listener, and each pad reports itself once it
+        // is ready. A second context would take a second player number.
+        if (stopped || usbDeviceContexts.get(controller.getControllerId()) != null) {
             return;
         }
 

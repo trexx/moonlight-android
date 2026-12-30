@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Xbox One wireless adapter, driven through the bundled native {@code xow-driver}.
@@ -44,8 +45,9 @@ public class XboxWirelessDongle {
      */
     private final GuideButtonLed guideButtonLed;
 
-    // Live controllers by the native driver's slot index
-    private Map<Integer, AbstractController> controllers = new HashMap<>();
+    // Live controllers by the native driver's slot index. Pads come and go on the driver's thread
+    // while the menu lists them on the main thread.
+    private final Map<Integer, AbstractController> controllers = new ConcurrentHashMap<>();
 
     /*
      * Pad number by wireless address, assigned on first sight and kept for the life of this

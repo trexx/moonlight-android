@@ -3778,6 +3778,20 @@ interface off, all as in Linux's xpad driver.
 - [ ] **Each Xbox type pad you have**, on a cable with the USB override setting on: every button, the guide
       button and rumble work as before, and `Initialization transfer failed` is not in the log.
 
+### A USB pad comes back after a failed transfer — both boxes
+
+One failed read made our Xbox and Switch Pro drivers give the pad up until it was unplugged or the next
+stream. It is now claimed again after a second if it is still plugged in, at most five times a minute.
+
+- [ ] **Unplug and replug a driven pad** mid-stream, ten times, also quickly. It works each time, as the
+      same player, and `Claiming USB pad again` is not in the log.
+- [ ] **Leave a stream within a second of plugging a pad in.** The pad then works on the Android home
+      screen. It used to be possible to claim it after the stream had ended.
+- [ ] **A loose cable or a hub that resets**, if you can provoke one: `Claiming USB pad again after a
+      failure` appears and the pad works again.
+- [ ] A cabled pad on the GIP driver (the pad audio setting) is not covered: its native reader reports
+      no failure.
+
 ---
 
 ## Hardware still needed

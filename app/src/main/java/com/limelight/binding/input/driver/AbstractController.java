@@ -1,5 +1,8 @@
 package com.limelight.binding.input.driver;
 
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+
 import com.limelight.nvstream.jni.MoonBridge;
 
 /**
@@ -36,6 +39,10 @@ public abstract class AbstractController {
     private volatile int playerNumber = NO_PLAYER_NUMBER;
 
     private UsbDriverListener listener;
+
+    // Keeps the announcement of a controller and that of its removal in this order
+    private final Object announcementLock = new Object();
+    private boolean removed;
 
     // Current controller state, written by the subclass's parser and read by reportInput().
     // Buttons are a bitfield of ControllerPacket.*_FLAG values.
@@ -147,10 +154,20 @@ public abstract class AbstractController {
     }
 
     /**
+     * Gives every interface back. Android's own driver takes them over again only after this: closing
+     * the connection is not enough, whether we had been driving the pad or failed to start.
+     */
+    static void releaseInterfaces(UsbDevice device, UsbDeviceConnection connection) {
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            connection.releaseInterface(device.getInterface(i));
+        }
+    }
+
+    /**
      * Claims the USB interfaces and starts the reader thread.
      *
-     * @return true if the device was claimed. On false the caller closes the connection, and
-     *         {@link #stop()} will not be called.
+     * @return true if the device was claimed. On false nothing is left claimed, the caller closes the
+     *         connection, and {@link #stop()} will not be called.
      */
     public abstract boolean start();
 
@@ -188,6 +205,9 @@ public abstract class AbstractController {
 
     /** Announces that this controller is gone, so the host drops its slot. */
     protected void notifyDeviceRemoved() {
+        synchronized (announcementLock) {
+            removed = true;
+        }
         listener.deviceRemoved(this);
     }
 
@@ -195,8 +215,16 @@ public abstract class AbstractController {
      * Announces that this controller is ready for input. Called once the device is fully
      * initialised rather than when it is claimed, so the host doesn't see a controller that
      * cannot yet report anything.
+     *
+     * <p>Does nothing if the controller is gone already. The reader threads get here about a second
+     * after the claim, and it can be unplugged at any time in that second. An announcement after the
+     * removal would leave a pad behind that nothing ever removes.
      */
     protected void notifyDeviceAdded() {
-        listener.deviceAdded(this);
+        synchronized (announcementLock) {
+            if (!removed) {
+                listener.deviceAdded(this);
+            }
+        }
     }
 }

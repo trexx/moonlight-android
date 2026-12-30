@@ -17,6 +17,7 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.IBinder;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -30,8 +31,10 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.binding.audio.PadAudioSink;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Bound service that owns every USB controller this app drives itself.
@@ -55,14 +58,23 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     private static final String ACTION_USB_PERMISSION =
             "com.limelight.USB_PERMISSION";
 
+    // How long Android gets to bring up its own driver before we decide about a device
+    private static final int ATTACH_SETTLE_MS = 1000;
+
     private UsbManager usbManager;
     private PreferenceConfiguration prefConfig;
-    private boolean started;
+    // Set on the main thread, read by the drivers' threads
+    private volatile boolean started;
+
+    private final Handler mainThreadHandler = new Handler(Looper.getMainLooper());
+    private final RetakeLimit retakeLimit = new RetakeLimit();
 
     private final UsbEventReceiver receiver = new UsbEventReceiver();
     private final UsbDriverBinder binder = new UsbDriverBinder();
 
-    private final ArrayList<AbstractController> controllers = new ArrayList<>();
+    // The lists below change when a pad fails or is unplugged, which its own thread or the detach
+    // thread reports, while the main thread claims pads and lists them for the menu.
+    private final List<AbstractController> controllers = new CopyOnWriteArrayList<>();
 
     /*
      * Which USB devices we have already taken, by device name.
@@ -72,7 +84,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
      * a second controller for one pad: it appears twice in the game menu, and the loser of the
      * race for the audio interface refuses audio while the winner accepts it.
      */
-    private final HashMap<String, AbstractController> claimedDevices = new HashMap<>();
+    private final Map<String, AbstractController> claimedDevices = new ConcurrentHashMap<>();
 
     /**
      * The same, for dongles.
@@ -81,21 +93,23 @@ public class UsbDriverService extends Service implements UsbDriverListener {
      * without this a detached dongle cannot be found by the name the broadcast carries. Kept as a
      * parallel map rather than a different scheme, so the detach handler looks both up the same way.
      */
-    private final HashMap<String, XboxWirelessDongle> claimedDongles = new HashMap<>();
+    private final Map<String, XboxWirelessDongle> claimedDongles = new ConcurrentHashMap<>();
 
-    // Client callback, null when nothing is bound
-    private UsbDriverListener listener;
+    // Client callback, null when nothing is bound. Reports arrive on the drivers' threads while the
+    // main thread clears it, so each use reads it once.
+    private volatile UsbDriverListener listener;
     // Monotonic ID handed to each new controller; never reused within a process
     private int nextDeviceId;
 
     // Dongles are tracked separately: one dongle produces several controllers of its own, so it
     // isn't an AbstractController itself but still needs stopping when the service shuts down
-    private final ArrayList<XboxWirelessDongle> xboxWirelessDongles = new ArrayList<>();
+    private final List<XboxWirelessDongle> xboxWirelessDongles = new CopyOnWriteArrayList<>();
 
     @Override
     public void reportControllerState(int controllerId, int buttonFlags, float leftStickX, float leftStickY,
                                       float rightStickX, float rightStickY, float leftTrigger, float rightTrigger) {
         // Call through to the client's listener
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.reportControllerState(controllerId, buttonFlags, leftStickX, leftStickY, rightStickX, rightStickY, leftTrigger, rightTrigger);
         }
@@ -105,6 +119,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     @Override
     public void reportControllerMotion(int controllerId, byte motionType, float motionX, float motionY, float motionZ) {
         // Call through to the client's listener
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.reportControllerMotion(controllerId, motionType, motionX, motionY, motionZ);
         }
@@ -114,17 +129,28 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     @Override
     public void reportControllerBattery(int controllerId, byte batteryState, byte batteryPercentage) {
         // Call through to the client's listener
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.reportControllerBattery(controllerId, batteryState, batteryPercentage);
         }
     }
 
-    /** {@inheritDoc} Also drops the controller from our own list before forwarding. */
+    /**
+     * {@inheritDoc} Also drops the controller from our own list before forwarding, and claims it again
+     * if it is still plugged in.
+     */
     @Override
     public void deviceRemoved(AbstractController controller) {
         // Remove the the controller from our list (if not removed already)
         controllers.remove(controller);
-        claimedDevices.values().remove(controller);
+
+        String deviceName = null;
+        for (Map.Entry<String, AbstractController> entry : claimedDevices.entrySet()) {
+            if (entry.getValue() == controller) {
+                deviceName = entry.getKey();
+                claimedDevices.remove(deviceName);
+            }
+        }
 
         // A pad taking stream audio must leave the sink before its native driver instance is
         // destroyed, or the audio thread keeps queueing into a freed handle. This is the only
@@ -136,9 +162,34 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         }
 
         // Call through to the client's listener
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.deviceRemoved(controller);
         }
+
+        // One failed transfer makes a driver give up, and Android sends no attach broadcast for a
+        // device that never left. After an unplug it is gone from the list by the time this runs. By
+        // then Android may also have taken the pad back, and shouldClaimDevice() leaves it there.
+        if (started && deviceName != null) {
+            String name = deviceName;
+            mainThreadHandler.postDelayed(() -> retake(name), ATTACH_SETTLE_MS);
+        }
+    }
+
+    /** Claims a device again that failed while it was plugged in. Main thread. */
+    private void retake(String deviceName) {
+        UsbDevice device = usbManager.getDeviceList().get(deviceName);
+        if (!started || device == null || claimedDevices.containsKey(deviceName)) {
+            return;
+        }
+
+        if (!retakeLimit.tryRetake(SystemClock.uptimeMillis())) {
+            LimeLog.warning("Leaving USB pad alone after repeated failures: "+deviceName);
+            return;
+        }
+
+        LimeLog.info("Claiming USB pad again after a failure: "+deviceName);
+        handleUsbDeviceState(device);
     }
 
     /**
@@ -169,6 +220,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             gip.forgetAudioDevice();
         }, "pad-audio-teardown").start();
 
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.audioDeviceRemoved(controller);
         }
@@ -178,6 +230,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     @Override
     public void deviceAdded(AbstractController controller) {
         // Call through to the client's listener
+        UsbDriverListener listener = this.listener;
         if (listener != null) {
             listener.deviceAdded(controller);
         }
@@ -214,7 +267,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                     // kernel is capable of running the device. Let's post a delayed
                     // message to process this state change to allow the kernel
                     // some time to bring up the stack.
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> handleUsbDeviceState(device), 1000);
+                    mainThreadHandler.postDelayed(() -> handleUsbDeviceState(device), ATTACH_SETTLE_MS);
                 }
                 // The device going away, which until now nothing noticed at all
                 case UsbManager.ACTION_USB_DEVICE_DETACHED -> handleUsbDeviceDetached(usbDeviceExtra(intent));
@@ -316,8 +369,8 @@ public class UsbDriverService extends Service implements UsbDriverListener {
      * bundled driver has, and that button is dead on some units — leaving no way to pair at all.
      * It sets the same state Windows does from "Add a device".
      *
-     * <p>The work is a handful of USB transfers, so it runs off the main thread. The list is
-     * copied first because it is main-thread-owned.
+     * <p>The work is a handful of USB transfers, so it runs off the main thread, on the adapters that
+     * are there now.
      */
     private void setDonglePairingMode(boolean enable) {
         final ArrayList<XboxWirelessDongle> dongles = new ArrayList<>(xboxWirelessDongles);
@@ -690,8 +743,7 @@ public class UsbDriverService extends Service implements UsbDriverListener {
 
     /**
      * Releases everything claimed. Each {@code stop()} call removes the controller from
-     * {@link #controllers} via {@link #deviceRemoved}, so the lists are drained from the front
-     * rather than iterated.
+     * {@link #controllers} via {@link #deviceRemoved}; the loop goes over the list as it was.
      */
     private void stop() {
         if (!started) {
@@ -700,21 +752,21 @@ public class UsbDriverService extends Service implements UsbDriverListener {
 
         started = false;
 
-        // Stop the attachment receiver
+        // Stop the attachment receiver, and forget a device that was attached a moment ago. Claiming
+        // it after this would keep it from Android with nobody left to release it.
         unregisterReceiver(receiver);
+        mainThreadHandler.removeCallbacksAndMessages(null);
 
         // Stop all dongles
-        while (xboxWirelessDongles.size() > 0) {
-            // Stop and remove the dongle
-            xboxWirelessDongles.remove(0).stop();
+        for (XboxWirelessDongle dongle : xboxWirelessDongles) {
+            dongle.stop();
         }
-
+        xboxWirelessDongles.clear();
         claimedDongles.clear();
 
         // Stop all controllers
-        while (controllers.size() > 0) {
-            // Stop and remove the controller
-            controllers.remove(0).stop();
+        for (AbstractController controller : controllers) {
+            controller.stop();
         }
     }
 

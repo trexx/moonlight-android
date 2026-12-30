@@ -159,12 +159,14 @@ public class XboxWiredGipController extends GipController {
      */
     @Override
     public void stop() {
-        if (wiredHandle == 0) {
+        long handle;
+        synchronized (this) {
+            handle = wiredHandle;
+            wiredHandle = 0;
+        }
+        if (handle == 0) {
             return;
         }
-
-        long handle = wiredHandle;
-        wiredHandle = 0;
 
         // Transport first: it is still reading from the interface until it is destroyed
         destroyWiredDriver(handle);

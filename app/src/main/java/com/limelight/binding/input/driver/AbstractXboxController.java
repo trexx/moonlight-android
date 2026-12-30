@@ -14,6 +14,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shared plumbing for the Xbox controller families: claiming the device, locating its bulk
@@ -31,7 +32,7 @@ public abstract class AbstractXboxController extends AbstractController {
     protected final UsbDeviceConnection connection;
 
     private Thread inputThread;
-    private boolean stopped;
+    private final AtomicBoolean stopped = new AtomicBoolean();
 
     // Bulk endpoints located by start(); input reports arrive on inEndpt and rumble goes out
     // on outEndpt
@@ -97,7 +98,7 @@ public abstract class AbstractXboxController extends AbstractController {
                 byte[] buffer = new byte[64];
                 ByteBuffer report = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
 
-                while (!isInterrupted() && !stopped) {
+                while (!isInterrupted() && !stopped.get()) {
                     int res;
 
                     //
@@ -122,9 +123,9 @@ public abstract class AbstractXboxController extends AbstractController {
                             AbstractXboxController.this.stop();
                             break;
                         }
-                    } while (res == -1 && !isInterrupted() && !stopped);
+                    } while (res == -1 && !isInterrupted() && !stopped.get());
 
-                    if (res == -1 || stopped) {
+                    if (res == -1 || stopped.get()) {
                         break;
                     }
 
@@ -148,6 +149,19 @@ public abstract class AbstractXboxController extends AbstractController {
      * appears connected but never reports.
      */
     public boolean start() {
+        if (!claimAndInit()) {
+            releaseInterfaces(device, connection);
+            return false;
+        }
+
+        // Start listening for controller input
+        inputThread = createInputThread();
+        inputThread.start();
+
+        return true;
+    }
+
+    private boolean claimAndInit() {
         // Force claim all interfaces
         for (int i = 0; i < device.getInterfaceCount(); i++) {
             UsbInterface iface = device.getInterface(i);
@@ -185,29 +199,20 @@ public abstract class AbstractXboxController extends AbstractController {
         }
 
         // Run the init function
-        if (!doInit()) {
-            return false;
-        }
-
-        // Start listening for controller input
-        inputThread = createInputThread();
-        inputThread.start();
-
-        return true;
+        return doInit();
     }
 
     /**
      * {@inheritDoc}
      *
      * <p>Reachable both from the service and from the reader thread's own error path, so the
-     * {@code stopped} guard is what keeps the teardown from running twice.
+     * {@code stopped} guard is what keeps the teardown from running twice. Unplugging a pad causes
+     * both at the same moment.
      */
     public void stop() {
-        if (stopped) {
+        if (stopped.getAndSet(true)) {
             return;
         }
-
-        stopped = true;
 
         // Cancel any rumble effects
         rumble((short)0, (short)0);
@@ -218,11 +223,7 @@ public abstract class AbstractXboxController extends AbstractController {
             inputThread = null;
         }
 
-        // Release the interfaces we claimed, otherwise Android's own driver
-        // cannot take the device back over when it is reattached.
-        for (int i = 0; i < device.getInterfaceCount(); i++) {
-            connection.releaseInterface(device.getInterface(i));
-        }
+        releaseInterfaces(device, connection);
 
         // Close the USB connection
         connection.close();
