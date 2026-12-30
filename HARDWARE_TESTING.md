@@ -3445,6 +3445,79 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 
 ---
 
+## 44. Eight commits from the September latency audit
+
+Picked from `perf/audit-batch-3` onto main. They build and the unit tests pass; **nothing in this
+section has been checked on a device**. The audit's other commits are still on that branch, whose
+own notes for them are numbered 31 to 33 there and do not match the sections with those numbers
+here.
+
+### AAudio when AudioTrack is denied the fast path — Homatics, then the Shield
+
+`AndroidAudioRenderer` reports whether the platform granted `PERFORMANCE_MODE_LOW_LATENCY`, and
+`LowLatencyAudioRenderer` releases a track that did not get it and opens AAudio instead, keeping
+the deep-buffer track only if AAudio will not open. The setting still puts AAudio first. Section 3
+measured the two paths; this makes its finding the rule.
+
+- [ ] **Homatics, setting off:** `Audio track configuration` in logcat ends in `performance mode 0`
+      and is followed by `AudioTrack was denied the fast path; trying AAudio` and `Using native
+      AAudio renderer`. Sound is audibly closer to the picture than before.
+- [ ] **Homatics: section 3's route change check, before anything else here.** Unplug and replug
+      HDMI, and change the HDMI mode, mid-stream. This box now takes the AAudio path with no
+      setting to turn it off, so if native recovery fails the sound is gone until the next stream.
+- [ ] **Shield, setting off:** the same line ends in `performance mode 1`, no AAudio line follows,
+      and nothing about the sound has changed.
+- [ ] **Pad audio off again** (section 10): sound returns to the TV through the same choice.
+
+### ADPF covers the submit thread and the whole frame — Homatics
+
+The session is created on the submit thread at the first IDR, covers that thread, the renderer and
+in balanced pacing the Choreographer thread, and is told the time from `startPicData()` to
+`releaseOutputBuffer()`. Before, it covered one thread and was told a few hundred microseconds
+against a 16.7 ms target.
+
+- [ ] `Created ADPF hint session` in logcat says `for 2 threads`, or 3 in balanced pacing, once per
+      stream.
+- [ ] **Whether the box acts on it.** Sample
+      `adb shell cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq` a few times during a
+      stream, before and after. If nothing differs, note it here: the change then costs a clock
+      read and a volatile write per frame for nothing on that box.
+- [ ] **Heat.** The time reported now includes the decoder's, so a decoder slower than one frame
+      interval tells the governor that every frame is late. Compare
+      `adb shell dumpsys thermalservice` after an hour, before and after.
+- [ ] Section 28's percentiles.
+- [ ] **Twenty stream start and stop cycles without a crash.** The session is now closed by the
+      thread that reports to it, which removes a race the old close on the UI thread had.
+
+### Pad reader threads at `THREAD_PRIORITY_DISPLAY` — any driven pad
+
+- [ ] **They moved.** `adb shell ps -T -l -p $(adb shell pidof com.limelight.unofficial)` during a
+      stream: the pad's reader thread shows `NI` -4 and the renderer -8.
+- [ ] No new stutter in the picture with the pad in constant use.
+
+### Xbox pad reader: one buffer for the life of the thread — a cabled Xbox One and a 360 pad
+
+- [ ] Every button, trigger and stick reaches the host, and nothing sticks after twenty fast
+      presses.
+- [ ] Unplug and replug mid-stream: the pad comes back with nothing held.
+
+### Key-up hold only for keys the pad code handles — both boxes, bundled remote
+
+- [ ] Volume, Home and Back on the remote behave as before during a stream.
+- [ ] A short tap on a pad's face button still registers in a game that polls once per frame.
+
+### Launcher shortcut written once per session — either box
+
+- [ ] Remove a host and add it back without leaving the app: its launcher shortcut works again.
+      Section 33's shortcut checks still hold.
+
+### `profileable`
+
+- [ ] `simpleperf record -p $(adb shell pidof com.limelight.unofficial)` attaches to the release
+      build. Section 15.6 was waiting for this.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3483,6 +3556,7 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 | §25 | The Homatics on a 1080p60 display, streaming H.264 — the Shield keeps RFI and never runs the patch |
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
+| §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
