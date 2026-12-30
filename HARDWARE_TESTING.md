@@ -584,10 +584,9 @@ input, and repeated retries could exhaust all 16 slots.
       Must hold: a single switch, to 59.94. On 2026-12-30 every one of nine exits went 59.94, 60,
       59.94, and the last two froze the screen for about 0.6 s each. `Game.onPause()` now withdraws
       the mode request as the activity finishes. Leaving with Home does not finish it until it is
-      stopped, so that path still switches three times.
+      stopped, so expect that path to be unchanged.
 
 ---
-
 
 ## 7. GIP driver defects found against the published spec
 
