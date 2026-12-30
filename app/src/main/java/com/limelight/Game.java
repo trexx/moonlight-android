@@ -18,6 +18,7 @@ import com.limelight.binding.input.driver.GipController;
 import com.limelight.binding.input.driver.XboxWiredGipController;
 import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.video.CrashListener;
+import com.limelight.binding.video.HdrMetadataMemory;
 import com.limelight.binding.video.FramePacingSelector;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
@@ -253,6 +254,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
     private String pcName;
+    private String pcUuid;
     private String appName;
     private NvApp app;
     private float desiredRefreshRate;
@@ -276,6 +278,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
+    // Set once in onCreate(). After that only the thread that delivers HDR announcements uses it.
+    private HdrMetadataMemory hdrMetadataMemory;
+    // Keyed by the host's UUID
+    private static final String HDR_METADATA_PREFS = "HdrMetadata";
     // UI thread only; see endStreamIfDecoderGaveUp()
     private boolean decoderGaveUp;
 
@@ -451,6 +457,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         appName = Game.this.getIntent().getStringExtra(EXTRA_APP_NAME);
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
+        pcUuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
@@ -558,6 +565,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (willStreamHdr && decoderRenderer.isAv1Main10Supported()) {
                 supportedVideoFormats |= MoonBridge.VIDEO_FORMAT_AV1_MAIN10;
             }
+        }
+
+        if (willStreamHdr && pcUuid != null) {
+            hdrMetadataMemory = new HdrMetadataMemory(
+                    getSharedPreferences(HDR_METADATA_PREFS, 0).getString(pcUuid, null));
+            decoderRenderer.setExpectedHdrMetadata(hdrMetadataMemory.expected());
         }
 
         int gamepadMask = ControllerHandler.getAttachedControllerMask(this);
@@ -2320,7 +2333,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // priority thread, so this costs the connection callback nothing.
         ComputerDetails computer = new ComputerDetails();
         computer.name = pcName;
-        computer.uuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
+        computer.uuid = pcUuid;
         ShortcutHelper shortcutHelper = new ShortcutHelper(this);
         shortcutHelper.reportComputerShortcutUsed(computer);
         if (appName != null) {
@@ -2370,6 +2383,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
+
+        // Null for a stream that cannot be HDR. A null value removes the entry.
+        if (hdrMetadataMemory != null && hdrMetadataMemory.onAnnouncement(enabled, hdrMetadata)) {
+            getSharedPreferences(HDR_METADATA_PREFS, 0).edit()
+                    .putString(pcUuid, hdrMetadataMemory.toStore()).apply();
+        }
     }
 
     /** {@inheritDoc} Starts or stops motion reporting for one controller. */

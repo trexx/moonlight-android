@@ -167,6 +167,8 @@ Robolectric:
   `MediaCodecDecoderRenderer`, which passes the time in.
 - `DirectSubmit` — which decoders are fed from the network receive thread; split from
   `MediaCodecHelper`, which cannot load on a JVM.
+- `HdrMetadataMemory` — what to remember of a host's HDR metadata for the next stream; `Game` loads
+  and stores it.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 

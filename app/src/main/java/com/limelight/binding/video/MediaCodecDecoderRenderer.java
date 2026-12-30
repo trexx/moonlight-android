@@ -97,6 +97,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // reads it without the monitor, possibly after the control stream is already up. The array is
     // replaced, never modified, so a reader that takes the reference once sees one whole value.
     private volatile byte[] currentHdrMetadata;
+    // What this host announced last time, which the stream starts with. Null if unknown.
+    private byte[] expectedHdrMetadata;
+    // Restarts caused by an HDR change. Guarded by codecRecoveryMonitor.
+    private int hdrRestarts;
 
     // Input buffer currently being filled by submitDecodeUnit(), held across calls because one
     // frame can arrive as several decode units
@@ -936,6 +940,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // is initialised off the frame path. See PresentationTimestamps for why the clock the
         // PTS comes from matters on the Shield.
         this.monotonicPts = PresentationTimestamps.useMonotonicClock(prefs.framePacing);
+
+        // The host may have picked a format without HDR. The control stream is already up, so leave
+        // the metadata alone if the host has announced its own by now.
+        if ((format & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+            synchronized (codecRecoveryMonitor) {
+                if (currentHdrMetadata == expectedHdrMetadata) {
+                    currentHdrMetadata = null;
+                }
+            }
+        }
 
         return initializeDecoder(false);
     }
@@ -2262,11 +2276,24 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     /**
+     * Starts the stream with the HDR metadata this host announced last time. If it announces the same
+     * again, {@link #setHdrMode} has nothing to do and the restart at the start of every HDR stream is
+     * gone. Call before the connection starts, and only for a stream that may be HDR.
+     *
+     * @param hdrMetadata see {@link HdrMetadataMemory#expected()}
+     */
+    public void setExpectedHdrMetadata(byte[] hdrMetadata) {
+        expectedHdrMetadata = hdrMetadata;
+        currentHdrMetadata = hdrMetadata;
+    }
+
+    /**
      * {@inheritDoc}
      *
      * <p>The mastering metadata is part of the codec configuration, so a change means restarting
      * the codec. The early returns matter: HDR mode is re-announced routinely, and restarting on
-     * every announcement would drop frames for no reason.
+     * every announcement would drop frames for no reason. The first announcement of a stream is
+     * usually no change either; see {@link #setExpectedHdrMetadata}.
      *
      * @param hdrMetadata CTA-861.3 mastering display metadata, or null when HDR is off
      */
@@ -2298,6 +2325,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
             // An expected "recovery", which must not count against the ones errors may need
             recoveryBudget.reset();
+            hdrRestarts++;
 
             raiseCodecRecovery(CR_RECOVERY_TYPE_RESTART);
         }
@@ -3450,6 +3478,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "HDR metadata: "+(renderer.expectedHdrMetadata != null ? "remembered" : "not remembered")+
+                ", restarts "+renderer.hdrRestarts+DELIMITER;
         str += "Direct submit: "+renderer.directSubmit+DELIMITER;
         str += "Largest frame / input buffer: "+renderer.largestInputSize+" / "+
                 (renderer.largestInputSize == 0 ? 0 : renderer.smallestInputCapacity)+

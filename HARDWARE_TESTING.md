@@ -2560,9 +2560,8 @@ consequences:
 
 - Do not read the loss counter as a network health signal on this box without checking the
   timestamp first. A loss at t+0 is this; a loss later is not.
-- The restart is avoidable in principle — the host announces HDR in the stream configuration, so
-  the codec could be configured with the metadata from the start rather than restarted 57 ms in.
-  Not attempted; it touches codec configuration, which is where the copy-free path lives.
+- The restart is avoidable when the metadata is known beforehand. Since section 45 the app remembers
+  what each host announced and configures the codec with it from the start.
 
 ### The decoder tail is the disconnect, not the stream
 
@@ -3664,6 +3663,26 @@ Shield keeps it.
       `DirectSubmit.TOO_SLOW_PREFIXES`.
 - [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
 - [ ] `Direct submit: false` in the summary here, `true` on the Shield.
+
+### No decoder restart at the start of an HDR stream — both boxes
+
+Every HDR stream lost 4 to 5 frames in its first tenth of a second (section 28), because the host's
+HDR metadata arrives after the decoder has started and only a restart can apply it. The metadata of
+each host is now remembered and the decoder starts with it.
+
+The other way out, `perf/hdr-inband-metadata`, relies on decoders that read the metadata from the
+video itself, and must not be merged until a box is seen entering HDR that way. This does not depend
+on it: the decoder is still given the metadata, only earlier.
+
+- [ ] **Second stream from the same host, HDR on.** The summary should read
+      `HDR metadata: remembered, restarts 0`, `Codec recovery attempt` should not be in the log, and
+      `Frame losses` should be 0 at the start. The first stream still shows
+      `not remembered, restarts 1`.
+- [ ] **The TV enters HDR** in that second stream, and the picture looks the same as in the first.
+- [ ] **HDR switched off on the host between two streams.** One restart, a correct SDR picture, and
+      `not remembered` in the stream after that.
+- [ ] **A different display on the host**, or a virtual one of another brightness: one restart, then none
+      in the next stream.
 
 ---
 
