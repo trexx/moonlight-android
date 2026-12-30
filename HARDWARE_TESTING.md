@@ -3604,6 +3604,17 @@ otherwise. All of moonlight-core and the xow driver was affected, on this box on
 - [ ] Ten minutes of streaming with sound and a pad on the Xbox adapter, since every native library
       was recompiled.
 
+### Gyro and touchpad moves survive jitter — both boxes, on Wi-Fi
+
+ENet used to discard a share of the unreliable input packets whenever its acknowledgements slowed
+down. Those are controller motion, controller touchpad moves and touch moves; sticks and buttons are
+sent reliably and could only be delayed. `patches/moonlight-common-c/0003` turns that off.
+
+- [ ] **Gyro aiming stays smooth** on 5 GHz Wi-Fi while another device downloads, moving the stick at
+      the same time, with a pad whose gyro reaches the host: a USB Switch Pro on either box, or a
+      DualSense over Bluetooth on the Homatics. The old build should stutter now and then. If it does
+      not, there was nothing to fix on this network. On Ethernet expect no difference.
+
 ---
 
 ## Hardware still needed

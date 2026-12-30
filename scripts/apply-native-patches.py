@@ -35,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PATCHES = {
     "app/src/main/jni/moonlight-core/moonlight-common-c": [
         "patches/moonlight-common-c/0002-count-decrypt-failures.patch",
+        "patches/moonlight-common-c/0003-never-throttle-input.patch",
     ],
 }
 

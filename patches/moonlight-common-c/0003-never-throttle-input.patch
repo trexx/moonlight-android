@@ -1,0 +1,36 @@
+Never let ENet throttle our input packets
+
+Local to this fork; not an upstream PR. ENet lowers a peer's packetThrottle each time an ACK takes
+noticeably longer than the average (enet/peer.c, enet_peer_throttle). While it is below its maximum,
+ENet discards that share of the unreliable packets before sending them and shrinks the window for
+reliable ones in proportion (enet/protocol.c, enet_protocol_check_outgoing_commands).
+
+Every mouse move, stick state and gyro sample travels this way. The unreliable ones are controller
+motion, controller touchpad moves and touch moves, which are lost for good: gyro aiming stutters
+while the video looks fine. Two other forks found the same thing separately; one describes the
+gyro freezing while a stick is moved.
+
+Throttling helps a sender that fills the link. Input is at most about a thousand small packets a
+second, so sending less of it cannot relieve anything, and ACK jitter on Wi-Fi says nothing about congestion.
+
+With a deceleration of 0 the throttle never leaves its starting value, which is the maximum. ENet's
+own retransmission and timeouts are untouched. The host's side is untouched too: this sets our
+peer's field instead of calling enet_peer_throttle_configure(), which would also tell the host.
+
+diff --git a/src/ControlStream.c b/src/ControlStream.c
+index 2769498..517e464 100644
+--- a/src/ControlStream.c
++++ b/src/ControlStream.c
+@@ -1636,6 +1636,12 @@ int startControlStream(void) {
+     enet_peer_timeout(peer, 2, 10000, 10000);
+ #endif
+ 
++    // Never throttle. ENet answers a slow ACK by discarding a growing share of our unreliable
++    // packets and by shrinking the window for reliable ones. That suits bulk transfers on a full
++    // link. Ours are small input packets, and a slow ACK is ordinary Wi-Fi jitter.
++    // Set directly because enet_peer_throttle_configure() would send it to the host as well.
++    peer->packetThrottleDeceleration = 0;
++
+     err = PltCreateThread("ControlRecv", controlReceiveThreadFunc, NULL, &controlReceiveThread);
+     if (err != 0) {
+         atomic_store_explicit(&stopping, true, memory_order_relaxed);

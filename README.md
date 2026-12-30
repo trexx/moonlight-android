@@ -181,9 +181,10 @@ under [`patches/`](patches) and applied to the submodule's working tree before `
 [`scripts/apply-native-patches.py`](scripts/apply-native-patches.py), which runs from
 `preBuild` (hence Python). The submodule pointer never moves, so the parent repo still shows
 exactly which upstream commit is built against. Currently carried against `moonlight-common-c`
-(pinned at `10f876b`):
+(pinned at `44e770a`):
 
 * Decrypt-failure counters ([`0002`](patches/moonlight-common-c/0002-count-decrypt-failures.patch))
+* No ENet throttling of input packets ([`0003`](patches/moonlight-common-c/0003-never-throttle-input.patch))
 
 Patches are dropped once upstream covers them: the atomics patch (0004) went when upstream adopted
 C11 atomics, and the intra-refresh patch (0005) when upstream merged the same change as `0d92c94`.
