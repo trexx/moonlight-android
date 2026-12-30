@@ -13,7 +13,8 @@ import java.util.OptionalLong;
  * poller talks to anything answering on a host's port on the LAN, not only Sunshine, so a missing
  * {@code status_code} or a non-numeric {@code currentgame}, {@code HttpsPort} or
  * {@code ServerCodecModeSupport} was enough to take the app down. {@code NvHTTP} now turns an empty
- * result into an {@code XmlPullParserException}, which those handlers expect.
+ * result into an {@code XmlPullParserException}, which those handlers expect. For the HTTPS port it uses
+ * the default instead.
  *
  * <p>Split out so the parsing can be tested on a JVM. {@code NvHTTP} reads the values through
  * {@code XmlPullParser}, which is a throwing stub in the android.jar the tests compile against, and
@@ -37,6 +38,16 @@ final class HostXmlNumbers {
         } catch (NumberFormatException e) {
             return OptionalInt.empty();
         }
+    }
+
+    /**
+     * @return {@code value} as a TCP port, or empty if it is not one. Port 0 is not: {@code NvHTTP} has
+     *         it for a port it does not know, and an HTTPS URL cannot be built with it.
+     */
+    static OptionalInt parsePort(String value) {
+        OptionalInt parsed = parseInt(value);
+        return parsed.isPresent() && parsed.getAsInt() >= 1 && parsed.getAsInt() <= 65535
+                ? parsed : OptionalInt.empty();
     }
 
     /** @return {@code value} as a long, or empty if it is missing, not a number, or out of range */

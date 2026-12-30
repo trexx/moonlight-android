@@ -3845,6 +3845,15 @@ now waits for the rest of that time, with the message "Waiting for the host to b
 - [ ] **Back during that wait** closes the screen at once.
 - [ ] **Quit a running stream and start again.** No wait.
 
+### A host that stops answering no longer hangs the app — both boxes
+
+Launch, resume and quit used to wait forever for the host's answer. They now give up after 2 minutes.
+
+- [ ] **A slow launch still works.** In Sunshine, give an app a "do" command that takes 30 s, such as
+      `timeout /t 30`. The stream starts after it.
+- [ ] **A host that freezes during the launch** (suspend the Sunshine process) ends with an error after
+      2 minutes, and the launch is not sent again.
+
 ---
 
 ## Hardware still needed

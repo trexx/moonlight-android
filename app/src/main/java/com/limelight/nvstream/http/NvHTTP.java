@@ -12,6 +12,7 @@ import java.io.StringReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.Proxy;
+import java.net.SocketTimeoutException;
 import java.net.Socket;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
@@ -53,7 +54,9 @@ import com.limelight.nvstream.ConnectionContext;
 import com.limelight.nvstream.http.PairingManager.PairState;
 import com.limelight.nvstream.jni.MoonBridge;
 
+import okhttp3.Call;
 import okhttp3.ConnectionPool;
+import okhttp3.EventListener;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -83,6 +86,11 @@ public class NvHTTP {
     public static final int SHORT_CONNECTION_TIMEOUT = 3000;
     public static final int LONG_CONNECTION_TIMEOUT = 5000;
     public static final int READ_TIMEOUT = 7000;
+    /**
+     * For launch, resume and quit. The host answers those when it is done, which includes running the
+     * user's own commands before or after an app, so this only has to be shorter than forever.
+     */
+    public static final int ACTION_READ_TIMEOUT = 120_000;
 
     // Print URL and content to logcat on debug builds
     private static boolean verbose = BuildConfig.DEBUG;
@@ -93,6 +101,7 @@ public class NvHTTP {
     
     private OkHttpClient httpClientLongConnectTimeout;
     private OkHttpClient httpClientLongConnectNoReadTimeout;
+    private OkHttpClient httpClientAction;
     private OkHttpClient httpClientShortConnectTimeout;
 
     private X509TrustManager defaultTrustManager;
@@ -203,6 +212,10 @@ public class NvHTTP {
 
         httpClientLongConnectNoReadTimeout = httpClientLongConnectTimeout.newBuilder()
                 .readTimeout(0, TimeUnit.MILLISECONDS)
+                .build();
+
+        httpClientAction = httpClientLongConnectTimeout.newBuilder()
+                .readTimeout(ACTION_READ_TIMEOUT, TimeUnit.MILLISECONDS)
                 .build();
     }
 
@@ -489,10 +502,9 @@ public class NvHTTP {
         return openHttpConnection(client, baseUrl, path, null);
     }
 
-    // Read timeout should be enabled for any HTTP query that requires no outside action
-    // on the GFE server. Examples of queries that DO require outside action are launch, resume, and quit.
-    // The initial pair query does require outside action (user entering a PIN) but subsequent pairing
-    // queries do not.
+    // The normal read timeout is for queries the host can answer by itself. Launch, resume and quit
+    // wait for programs on the host and get ACTION_READ_TIMEOUT. Only the first pairing query has none,
+    // because it waits for the user to enter a PIN.
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
@@ -571,6 +583,29 @@ public class NvHTTP {
         }
     }
 
+    /**
+     * Asks the host to launch, resume or quit.
+     *
+     * @throws HostNoAnswerException if it got the request and did not answer. OkHttp reports a
+     *                               connection that never came up with the same exception as that, so
+     *                               this has to watch how far the request gets.
+     */
+    private String requestAction(String path, String query) throws IOException {
+        boolean[] sent = {false};
+        OkHttpClient client = httpClientAction.newBuilder().eventListener(new EventListener() {
+            @Override
+            public void requestHeadersEnd(Call call, Request request) {
+                sent[0] = true;
+            }
+        }).build();
+
+        try {
+            return openHttpConnectionToString(client, getHttpsUrl(true), path, query);
+        } catch (SocketTimeoutException e) {
+            throw sent[0] ? new HostNoAnswerException(e) : e;
+        }
+    }
+
     /** @return the host software's version string */
     public String getServerVersion(String serverInfo) throws XmlPullParserException, IOException {
         // appversion is present in all supported GFE versions
@@ -632,17 +667,19 @@ public class NvHTTP {
         }
     }
 
-    /** @return the HTTPS port the host advertises, which need not be the default */
+    /** @return the HTTPS port the host advertises, or the default if it advertises none that is valid */
     public int getHttpsPort(String serverInfo) {
         try {
-            return getXmlInt(serverInfo, "HttpsPort");
-        } catch (XmlPullParserException e) {
+            String value = getXmlString(serverInfo, "HttpsPort", true);
+            OptionalInt port = HostXmlNumbers.parsePort(value);
+            if (port.isPresent()) {
+                return port.getAsInt();
+            }
+            LimeLog.warning("Ignoring invalid HttpsPort in host response: "+value);
+        } catch (XmlPullParserException | IOException e) {
             e.printStackTrace();
-            return DEFAULT_HTTPS_PORT;
-        } catch (IOException e) {
-            e.printStackTrace();
-            return DEFAULT_HTTPS_PORT;
         }
+        return DEFAULT_HTTPS_PORT;
     }
 
 
@@ -862,7 +899,7 @@ public class NvHTTP {
         int fps = context.streamConfig.getLaunchRefreshRate();
         boolean enableSops = context.streamConfig.getSops();
 
-        String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
+        String xmlStr = requestAction(verb,
             "appid=" + appId +
             "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
             "&sops=" + (enableSops ? 1 : 0) +
@@ -891,7 +928,7 @@ public class NvHTTP {
     
     /** Asks the host to quit whatever is running. @return true if it did */
     public boolean quitApp() throws IOException, XmlPullParserException {
-        String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), "cancel");
+        String xmlStr = requestAction("cancel", null);
         if (getXmlString(xmlStr, "cancel", true).equals("0")) {
             return false;
         }

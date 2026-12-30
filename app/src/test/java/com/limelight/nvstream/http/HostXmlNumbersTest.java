@@ -34,6 +34,20 @@ class HostXmlNumbersTest {
     }
 
     @Test
+    void onlyRealPortsParse() {
+        assertEquals(OptionalInt.of(1), HostXmlNumbers.parsePort("1"));
+        assertEquals(OptionalInt.of(47984), HostXmlNumbers.parsePort("47984"));
+        assertEquals(OptionalInt.of(65535), HostXmlNumbers.parsePort("65535"));
+        // OkHttp throws an unchecked IllegalArgumentException for these
+        assertTrue(HostXmlNumbers.parsePort("0").isEmpty());
+        assertTrue(HostXmlNumbers.parsePort("-1").isEmpty());
+        assertTrue(HostXmlNumbers.parsePort("65536").isEmpty());
+        assertTrue(HostXmlNumbers.parsePort("70000").isEmpty());
+        assertTrue(HostXmlNumbers.parsePort(null).isEmpty());
+        assertTrue(HostXmlNumbers.parsePort("port").isEmpty());
+    }
+
+    @Test
     void wellFormedLongsParse() {
         assertEquals(OptionalLong.of(0x30F0FL), HostXmlNumbers.parseLong("200463"));
         assertEquals(OptionalLong.of(4294967295L), HostXmlNumbers.parseLong("4294967295"));

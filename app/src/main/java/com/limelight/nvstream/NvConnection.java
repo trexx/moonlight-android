@@ -33,6 +33,7 @@ import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostHttpResponseException;
+import com.limelight.nvstream.http.HostNoAnswerException;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -428,7 +429,9 @@ public class NvConnection {
      *
      * <p>An HTTP error carries the host's own code and is not retried, as before. Any other IO or
      * parse error is: it is what a host that is reachable but not yet serving looks like, and it
-     * implicates the HTTP ports, which the failure dialog then names.
+     * implicates the HTTP ports, which the failure dialog then names. The exception is a request to
+     * launch or quit that got no answer. The host may still be working on it, and another one would
+     * come on top of that.
      */
     private LaunchRetry.Failure attemptLaunch() {
         try {
@@ -436,6 +439,8 @@ public class NvConnection {
         } catch (HostHttpResponseException e) {
             e.printStackTrace();
             return new LaunchRetry.Failure(e.getMessage(), 0, e.getErrorCode(), false);
+        } catch (HostNoAnswerException e) {
+            return LaunchRetry.Failure.definitive(e.getMessage());
         } catch (XmlPullParserException | IOException e) {
             e.printStackTrace();
             return new LaunchRetry.Failure(e.getMessage(),
