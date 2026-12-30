@@ -579,6 +579,12 @@ input, and repeated retries could exhaust all 16 slots.
 - [ ] On a display running **59.94 Hz** (or 23.976/29.97), confirm the host is told 5994 and
       that pacing is unchanged or better. Harvest `globalVideoStats` from the end-of-stream
       summary rather than reading the overlay, and compare overlay-on with overlay-on.
+- [ ] **Leaving a stream switches the TV mode once, not three times.** On the Shield with the home
+      screen at 59.94 Hz, leave a 60 fps stream from the menu and grep logcat for `Set config mode`.
+      Must hold: a single switch, to 59.94. On 2026-12-30 every one of nine exits went 59.94, 60,
+      59.94, and the last two froze the screen for about 0.6 s each. `Game.onPause()` now withdraws
+      the mode request as the activity finishes. Leaving with Home does not finish it until it is
+      stopped, so expect that path to be unchanged.
 
 ---
 
