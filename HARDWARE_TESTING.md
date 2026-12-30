@@ -581,6 +581,12 @@ input, and repeated retries could exhaust all 16 slots.
       summary rather than reading the overlay, and compare overlay-on with overlay-on.
 
 ---
+- [ ] **Leaving a stream switches the TV mode once, not three times.** On the Shield with the home
+      screen at 59.94 Hz, leave a 60 fps stream from the menu and grep logcat for `Set config mode`.
+      Must hold: a single switch, to 59.94. On 2026-12-30 every one of nine exits went 59.94, 60,
+      59.94, and the last two froze the screen for about 0.6 s each. `Game.onPause()` now withdraws
+      the mode request as the activity finishes. Leaving with Home does not finish it until it is
+      stopped, so that path still switches three times.
 
 ## 7. GIP driver defects found against the published spec
 

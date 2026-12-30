@@ -983,6 +983,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Ungrab input to prevent further input device notifications
             setInputGrabState(false);
+
+            // Withdraw the display mode request now rather than when the window goes. Android
+            // ignores it while the window animates out but honours it again from then until the
+            // window is hidden, so a TV whose home screen runs in another mode went 59.94 -> 60
+            // -> 59.94 on the way out, blanking for about 0.6 s and dropping the audio output
+            // each time (Shield TV).
+            WindowManager.LayoutParams windowLayoutParams = getWindow().getAttributes();
+            if (windowLayoutParams.preferredDisplayModeId != 0) {
+                windowLayoutParams.preferredDisplayModeId = 0;
+                getWindow().setAttributes(windowLayoutParams);
+            }
         }
 
         super.onPause();
