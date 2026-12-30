@@ -3,6 +3,7 @@ package com.limelight.binding.input.driver;
 import android.hardware.usb.UsbConstants;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
+import android.hardware.usb.UsbInterface;
 
 import com.limelight.LimeLog;
 import com.limelight.nvstream.input.ControllerPacket;
@@ -25,6 +26,9 @@ public class XboxOneController extends AbstractXboxController {
     private static final int XB1_IFACE_SUBCLASS = 71;
     private static final int XB1_IFACE_PROTOCOL = 208;
 
+    private static final int AUDIO_INTERFACE = 1;
+    private static final int PDP_VENDOR = 0x0e6f;
+
     private static final int[] SUPPORTED_VENDORS = {
             0x045e, // Microsoft
             0x0738, // Mad Catz
@@ -42,8 +46,10 @@ public class XboxOneController extends AbstractXboxController {
     private static final byte[] ONE_S_INIT = {0x05, 0x20, 0x00, 0x0f, 0x06};
     private static final byte[] HORI_INIT = {0x01, 0x20, 0x00, 0x09, 0x00, 0x04, 0x20, 0x3a,
             0x00, 0x00, 0x00, (byte)0x80, 0x00};
-    private static final byte[] PDP_INIT1 = {0x0a, 0x20, 0x00, 0x03, 0x00, 0x01, 0x14};
-    private static final byte[] PDP_INIT2 = {0x06, 0x20, 0x00, 0x02, 0x01, 0x00};
+    // Guide button LED on, at the brightness the pads start with
+    private static final byte[] LED_ON = {0x0a, 0x20, 0x00, 0x03, 0x00, 0x01, 0x14};
+    // Says that the security handshake is complete, which this driver does not perform
+    private static final byte[] AUTH_DONE = {0x06, 0x20, 0x00, 0x02, 0x01, 0x00};
     private static final byte[] RUMBLE_INIT1 = {0x09, 0x00, 0x00, 0x09, 0x00, 0x0F, 0x00, 0x00,
             0x1D, 0x1D, (byte)0xFF, 0x00, 0x00};
     private static final byte[] RUMBLE_INIT2 = {0x09, 0x00, 0x00, 0x09, 0x00, 0x0F, 0x00, 0x00,
@@ -51,6 +57,8 @@ public class XboxOneController extends AbstractXboxController {
 
     // Init sequences, applied in order to every device they match. A zero vendor or product ID
     // is a wildcard, so FW2015_INIT goes to everything and the model-specific entries add to it.
+    // LED_ON and AUTH_DONE go to everything too, as in Linux's xpad: 8BitDo's 2.4 GHz receiver, for
+    // one, sends no input without the second. PDP (0x0e6f) pads need both.
     private static InitPacket[] INIT_PKTS = {
             new InitPacket(0x0e6f, 0x0165, HORI_INIT),
             new InitPacket(0x0f0d, 0x0067, HORI_INIT),
@@ -62,8 +70,8 @@ public class XboxOneController extends AbstractXboxController {
             new InitPacket(0x045e, 0x0b05, ONE_S_INIT),
             new InitPacket(0x045e, 0x0b12, ONE_S_INIT),
             new InitPacket(0x045e, 0x0b13, ONE_S_INIT),
-            new InitPacket(0x0e6f, 0x0000, PDP_INIT1),
-            new InitPacket(0x0e6f, 0x0000, PDP_INIT2),
+            new InitPacket(0x0000, 0x0000, LED_ON),
+            new InitPacket(0x0000, 0x0000, AUTH_DONE),
             new InitPacket(0x24c6, 0x541a, RUMBLE_INIT1),
             new InitPacket(0x24c6, 0x542a, RUMBLE_INIT1),
             new InitPacket(0x24c6, 0x543a, RUMBLE_INIT1),
@@ -194,9 +202,27 @@ public class XboxOneController extends AbstractXboxController {
         return false;
     }
 
+    /**
+     * Turns the audio interface off. Some pads, such as PowerA's for the Series X|S, report the guide
+     * button as held, or not at all, until this has been said, though it is off to begin with.
+     */
+    private void disableAudioInterface() {
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            UsbInterface iface = device.getInterface(i);
+            if (iface.getId() == AUDIO_INTERFACE && iface.getAlternateSetting() == 0) {
+                if (!connection.setInterface(iface)) {
+                    LimeLog.warning("Unable to disable the audio interface");
+                }
+                return;
+            }
+        }
+    }
+
     /** {@inheritDoc} Sends every init packet matching this device; without them it stays silent. */
     @Override
     protected boolean doInit() {
+        disableAudioInterface();
+
         // Send all applicable init packets
         for (InitPacket pkt : INIT_PKTS) {
             if (pkt.vendorId != 0 && device.getVendorId() != pkt.vendorId) {
@@ -216,6 +242,11 @@ public class XboxOneController extends AbstractXboxController {
             int res = connection.bulkTransfer(outEndpt, data, data.length, 3000);
             if (res != data.length) {
                 LimeLog.warning("Initialization transfer failed: "+res);
+
+                // Most pads do without these two, and worked before they were sent any
+                if ((pkt.data == LED_ON || pkt.data == AUTH_DONE) && device.getVendorId() != PDP_VENDOR) {
+                    continue;
+                }
                 return false;
             }
         }

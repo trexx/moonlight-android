@@ -3769,6 +3769,15 @@ pad. Only a gamepad counts now.
 - [ ] **Pads Android already drives on a cable** are still left to it, with the USB override setting off.
       `Counting UsbDevice` in the log should not name them.
 
+### Xbox pads that send nothing, or a held guide button — both boxes
+
+Only for pads our own driver takes. Xbox 360 type pads now get the start-up request that Windows sends,
+and Xbox One type pads the LED and "authentication done" packets and a command that turns their audio
+interface off, all as in Linux's xpad driver.
+
+- [ ] **Each Xbox type pad you have**, on a cable with the USB override setting on: every button, the guide
+      button and rumble work as before, and `Initialization transfer failed` is not in the log.
+
 ---
 
 ## Hardware still needed
