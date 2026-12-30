@@ -3695,6 +3695,13 @@ Shift, was sent as the backslash key. Print Screen was sent with a code Windows 
 - [ ] **Print Screen** takes a screenshot on the host. Android may keep this key for itself.
 - [ ] **The Menu key** still opens a context menu.
 
+### Emoji typed on the soft keyboard — both boxes
+
+Java's own variant of UTF-8 went to the host, which writes an emoji as two halves the host cannot
+decode. Everything else is the same in both.
+
+- [ ] **Type an emoji** in a text editor on the host. It arrives as itself, also between ordinary letters.
+
 ---
 
 ## Hardware still needed

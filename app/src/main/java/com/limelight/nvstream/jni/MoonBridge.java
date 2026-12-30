@@ -471,7 +471,8 @@ public class MoonBridge {
 
     public static native void sendMouseHighResHScroll(short scrollAmount);
 
-    public static native void sendUtf8Text(String text);
+    /** @param text in UTF-8 */
+    public static native void sendUtf8Text(byte[] text);
 
     public static native String getStageName(int stage);
 

@@ -74,6 +74,10 @@ class JniExportsTest {
     private static final Pattern C_JNI_EXPORTED = Pattern.compile(
             "JNIEXPORT\\s+\\w+\\s+JNICALL\\s+(Java_\\w+)\\s*\\(");
 
+    // The same with the return type and the parameters
+    private static final Pattern C_JNI_SIGNATURE = Pattern.compile(
+            "JNIEXPORT\\s+(\\w+)\\s+JNICALL\\s+(Java_\\w+)\\s*\\(([^)]*)\\)");
+
     /** The package the xow driver's Java side lives in, as a source path. */
     private static final String XOW_PACKAGE = "com/limelight/binding/input/driver";
 
@@ -115,6 +119,36 @@ class JniExportsTest {
         assertTrue(hidden.isEmpty(),
                 "Java_* functions without JNIEXPORT are hidden by -fvisibility=hidden and will "
                         + "throw UnsatisfiedLinkError on first call: " + hidden);
+    }
+
+    @Test
+    void everyNativeMethodHasTheTypesOfItsImplementation() throws IOException {
+        // The name is all that is looked up, so a type changed on one side only still loads. C then
+        // takes a String for a byte[], or an int for half of a long, and crashes or reads garbage.
+        Map<String, String> implementations = new TreeMap<>();
+        for (String file : C_FILES) {
+            Matcher matcher = C_JNI_SIGNATURE.matcher(stripComments(read(new File(coreDir(), file))));
+            while (matcher.find()) {
+                implementations.put(matcher.group(2), cDescriptor(matcher.group(1), matcher.group(3)));
+            }
+        }
+
+        Map<String, String> declarations = new TreeMap<>();
+        for (String path : JAVA_CLASSES) {
+            String className = path.substring(0, path.length() - ".java".length()).replace('/', '.');
+            javaNatives(stripComments(read(new File(javaDir(), path)))).forEach((method, descriptor) ->
+                    declarations.put(jniName(className, method), descriptor));
+        }
+        assertFalse(declarations.isEmpty(), "no native methods parsed");
+        assertEquals(declarations, implementations);
+    }
+
+    @Test
+    void cSignaturesAreReadAsDescriptors() {
+        assertEquals("([B)V", cDescriptor("void", "JNIEnv *env, jclass clazz, jbyteArray text"));
+        assertEquals("(JLjava/lang/String;Z)[J",
+                cDescriptor("jlongArray", "JNIEnv* env, jobject thiz,\n  jlong handle, jstring s, jboolean b"));
+        assertEquals("()I", cDescriptor("jint", "JNIEnv *env, jclass clazz"));
     }
 
     @Test
@@ -336,6 +370,30 @@ class JniExportsTest {
             case "double" -> "D";
             case "String" -> "Ljava/lang/String;";
             default -> fail("no descriptor mapping for Java type " + type + "; extend this test");
+        };
+    }
+
+    /** The descriptor that a JNI function in C implements, from its return type and parameter list. */
+    static String cDescriptor(String returnType, String parameters) {
+        String[] declarations = parameters.split(",");
+        StringBuilder descriptor = new StringBuilder("(");
+        // The first two are the environment and the class or object
+        for (int i = 2; i < declarations.length; i++) {
+            descriptor.append(descriptorOfC(declarations[i].trim().split("\\s+")[0]));
+        }
+        return descriptor.append(')').append(descriptorOfC(returnType)).toString();
+    }
+
+    private static String descriptorOfC(String type) {
+        if (type.endsWith("Array")) {
+            return "[" + descriptorOfC(type.substring(0, type.length() - "Array".length()));
+        }
+        return switch (type) {
+            case "void" -> "V";
+            case "jstring" -> "Ljava/lang/String;";
+            case "jboolean", "jbyte", "jchar", "jshort", "jint", "jlong", "jfloat", "jdouble" ->
+                    descriptorOf(type.substring(1));
+            default -> fail("no descriptor mapping for JNI type " + type + "; extend this test");
         };
     }
 
