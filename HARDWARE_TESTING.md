@@ -3733,6 +3733,14 @@ before and 0.7 ms after on an Android 14 tablet. Nothing has been measured on ei
 - [ ] **Mouse mode**: turn it off while holding A. The left button is released on the host.
 - [ ] **A keyboard with a stick or a media dial** does not take a player's place, if you have one.
 
+### A pad used as a mouse moves smoothly — both boxes
+
+The pointer moved 20 times a second and dropped anything below a pixel per step. It now moves about once
+per frame, at the same speed, and slow movements add up.
+
+- [ ] **Mouse mode** from the stream menu: the pointer glides, a light push moves it slowly and steadily,
+      and scrolling with the other stick is as fast as before.
+
 ---
 
 ## Hardware still needed

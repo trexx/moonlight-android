@@ -21,6 +21,7 @@ import android.os.CombinedVibration;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -94,6 +95,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private static final int EMULATING_SELECT = 0x2;
     private static final int EMULATING_TOUCHPAD = 0x4;
 
+    // How often a pad used as a mouse moves the pointer. About once per frame at 60 Hz.
+    private static final int MOUSE_EMULATION_PERIOD_MS = 16;
+
     private static final short MAX_GAMEPADS = 16; // Limited by bits in activeGamepadMask
 
     // Battery level is polled rather than pushed, so it's sampled at this interval
@@ -135,12 +139,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             // FIXME: Paddles?
     );
-
-    // Scratch vector for the mouse emulation maths. Safe to share across every controller because
-    // mouseEmulationRunnable is only ever posted to mainThreadHandler, so all of its users run on
-    // the main thread one after another. The stick processing cannot share it - see
-    // GenericControllerContext.stickVector.
-    private final Vector2d mouseEmulationVector = new Vector2d();
 
     private final SparseArray<InputDeviceContext> inputDeviceContexts = new SparseArray<>();
     private final SparseArray<UsbDeviceContext> usbDeviceContexts = new SparseArray<>();
@@ -1956,39 +1954,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return true;
     }
 
-    /**
-     * @return cursor movement in pixels for a stick deflection, in mouse emulation mode. The
-     *         returned vector is the shared main-thread scratch, valid only until the next call.
-     */
-    private Vector2d convertRawStickAxisToPixelMovement(short stickX, short stickY) {
-        Vector2d vector = mouseEmulationVector;
-        vector.initialize(stickX, stickY);
-        vector.scalarMultiply(1 / 32766.0f);
-        vector.scalarMultiply(4);
-        if (vector.getMagnitude() > 0) {
-            // Move faster as the stick is pressed further from center
-            vector.scalarMultiply(Math.pow(vector.getMagnitude(), 2));
-        }
-        return vector;
-    }
-
-    /** Converts a stick deflection into relative mouse movement, in mouse emulation mode. */
-    private void sendEmulatedMouseMove(short x, short y) {
-        Vector2d vector = convertRawStickAxisToPixelMovement(x, y);
-        if (vector.getMagnitude() >= 1) {
-            conn.sendMouseMove((short)vector.getX(), (short)-vector.getY());
-        }
-    }
-
-    /** Converts a stick deflection into scroll wheel movement, in mouse emulation mode. */
-    private void sendEmulatedMouseScroll(short x, short y) {
-        Vector2d vector = convertRawStickAxisToPixelMovement(x, y);
-        if (vector.getMagnitude() >= 1) {
-            conn.sendMouseHighResScroll((short)vector.getY());
-            conn.sendMouseHighResHScroll((short)vector.getX());
-        }
-    }
-
     /** @return true if the device exposes two independently amplitude-controlled motors */
     @TargetApi(31)
     private boolean hasDualAmplitudeControlledRumbleVibrators(VibratorManager vm) {
@@ -3138,7 +3103,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         public boolean mouseEmulationActive;
         public int mouseEmulationLastInputMap;
-        public final int mouseEmulationReportPeriod = 50;
+        private final StickMouse leftStickMouse = new StickMouse();
+        private final StickMouse rightStickMouse = new StickMouse();
+        private long mouseEmulationStepTime;
 
         public final Runnable mouseEmulationRunnable = new Runnable() {
             @Override
@@ -3147,24 +3114,34 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     return;
                 }
 
+                long now = SystemClock.uptimeMillis();
+                long elapsedMs = now - mouseEmulationStepTime;
+                mouseEmulationStepTime = now;
+
                 // Send mouse events from analog sticks
-                if (prefConfig.analogStickForScrolling == PreferenceConfiguration.AnalogStickForScrolling.RIGHT) {
-                    sendEmulatedMouseMove(leftStickX, leftStickY);
-                    sendEmulatedMouseScroll(rightStickX, rightStickY);
+                if (leftStickMouse.step(leftStickX, leftStickY, elapsedMs)) {
+                    sendEmulatedMouse(leftStickMouse, prefConfig.analogStickForScrolling ==
+                            PreferenceConfiguration.AnalogStickForScrolling.LEFT);
                 }
-                else if (prefConfig.analogStickForScrolling == PreferenceConfiguration.AnalogStickForScrolling.LEFT) {
-                    sendEmulatedMouseMove(rightStickX, rightStickY);
-                    sendEmulatedMouseScroll(leftStickX, leftStickY);
-                }
-                else {
-                    sendEmulatedMouseMove(leftStickX, leftStickY);
-                    sendEmulatedMouseMove(rightStickX, rightStickY);
+                if (rightStickMouse.step(rightStickX, rightStickY, elapsedMs)) {
+                    sendEmulatedMouse(rightStickMouse, prefConfig.analogStickForScrolling ==
+                            PreferenceConfiguration.AnalogStickForScrolling.RIGHT);
                 }
 
                 // Requeue the callback
-                mainThreadHandler.postDelayed(this, mouseEmulationReportPeriod);
+                mainThreadHandler.postDelayed(this, MOUSE_EMULATION_PERIOD_MS);
             }
         };
+
+        private void sendEmulatedMouse(StickMouse mouse, boolean scroll) {
+            if (scroll) {
+                conn.sendMouseHighResScroll(mouse.getY());
+                conn.sendMouseHighResHScroll(mouse.getX());
+            }
+            else {
+                conn.sendMouseMove(mouse.getX(), (short) -mouse.getY());
+            }
+        }
 
         @Override
         public List<GameMenu.MenuOption> getGameMenuOptions() {
@@ -3197,7 +3174,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             mouseEmulationActive = active;
 
             if (active) {
-                mainThreadHandler.postDelayed(mouseEmulationRunnable, mouseEmulationReportPeriod);
+                mouseEmulationStepTime = SystemClock.uptimeMillis();
+                mainThreadHandler.postDelayed(mouseEmulationRunnable, MOUSE_EMULATION_PERIOD_MS);
             }
             else {
                 // The buttons go back to being the pad's, so nothing would release these any more
