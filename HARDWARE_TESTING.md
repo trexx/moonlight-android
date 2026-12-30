@@ -3533,7 +3533,8 @@ against a 16.7 ms target.
 
 ## 45. Fixes from comparing other Moonlight forks
 
-Three changes for gaps found by reading other forks. None has been checked on a device.
+Changes for gaps found by reading other forks, one heading each. None has been checked on a device.
+Run `./gradlew clean` before the first build with them: several change native flags or C code.
 
 ### Unbuffered input reaches the window — the Shield
 
@@ -3590,6 +3591,18 @@ the old objects, self-test included. That happened while checking this change.
       should drop on a stream with FEC; end-to-end should drop by the same amount.
 - [ ] `Actual receive buffer size` no longer appears in a debug build's log at stream start. It came
       from the same switch, so its absence shows that the new build is the one running.
+
+### The 32-bit native code is built for speed — the Homatics
+
+The NDK compiles 32-bit release code for minimum size unless told otherwise, and nothing here told it
+otherwise. All of moonlight-core and the xow driver was affected, on this box only.
+
+- [ ] **Measure it.** Compare the submit thread's CPU time per byte received, old build against new,
+      with section 15.6's paired schedstat runs. Section 20's AES-GCM figures were taken with the old
+      flags, so re-record those too. No difference is a valid result: the busiest
+      Reed-Solomon loops are NEON intrinsics, which the flag hardly changes, and Opus is prebuilt.
+- [ ] Ten minutes of streaming with sound and a pad on the Xbox adapter, since every native library
+      was recompiled.
 
 ---
 
