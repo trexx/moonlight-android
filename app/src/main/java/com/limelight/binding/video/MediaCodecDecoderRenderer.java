@@ -118,8 +118,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int initialWidth, initialHeight;
     private int videoFormat;
     private SurfaceHolder renderTarget;
-    // Set on the UI thread, read by the decode and renderer threads to wind themselves down
+    // Set on the UI thread, or by a codec thread that gives up on the decoder, and read by the
+    // decode and renderer threads to wind themselves down
     private volatile boolean stopping;
+    // Debug builds only; see prepareForStop()
+    private volatile boolean streamSummaryLogged;
     private CrashListener crashListener;
     private boolean reportedCrash;
     // Crashes in previous sessions, used to progressively disable risky features
@@ -224,7 +227,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int numPpsIn;
     private int numVpsIn;
     private int numFramesIn;
-    private int numFramesOut;
+    // Written by the renderer thread alone, which is why ++ on a volatile is safe here. Volatile
+    // because the submit thread reads it once per frame to see whether the decoder still answers.
+    private volatile int numFramesOut;
+
+    // Submit thread only
+    private final DecoderStallDetector stallDetector = new DecoderStallDetector();
 
     // Debug-only accounting for the copy-free picture data path, reported by buildStreamSummary().
     //
@@ -760,7 +768,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         } catch (IOException e) {
             e.printStackTrace();
             if (throwOnCodecError) {
-                throw new RuntimeException(e);
+                // The recovery that asked for this handles IllegalStateException, and nothing else
+                // that could carry this one
+                throw new IllegalStateException(e);
             }
         } finally {
             if (!configured && videoDecoder != null) {
@@ -994,11 +1004,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         configureAndStartDecoder(configuredFormat);
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         e.printStackTrace();
 
@@ -1017,11 +1023,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         configureAndStartDecoder(configuredFormat);
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         e.printStackTrace();
 
@@ -1043,11 +1045,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         }
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         // If we failed to recover after all of these attempts, just crash
                         if (!reportedCrash) {
@@ -1089,6 +1087,30 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return true;
+    }
+
+    /**
+     * Gives up on the decoder because it cannot be configured on our Surface any more.
+     *
+     * <p>Usually that is because the Surface is gone and the user is leaving, which ends the stream
+     * by itself. When it is not, nothing would: the connection stays up and every frame after this
+     * one is accepted and dropped, so the last picture would stay on screen until the user quit.
+     * {@code Game} is therefore told, and it can tell the two cases apart.
+     *
+     * <p>Called from {@link #doCodecRecovery} with every codec thread quiesced. {@link #videoDecoder}
+     * may be null afterwards.
+     */
+    private void abandonDecoder(IllegalArgumentException e) {
+        e.printStackTrace();
+
+        boolean alreadyStopping = stopping;
+        stopping = true;
+        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+
+        if (!alreadyStopping) {
+            LimeLog.severe("Giving up on the decoder: it cannot be configured on this surface");
+            crashListener.notifyDecoderGaveUp();
+        }
     }
 
     /**
@@ -1932,15 +1954,25 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * genuine hang spun here forever and was never reported — the report could only fire once
      * the user gave up and quit, by which time it was indistinguishable from ordinary shutdown.
      *
-     * @return true if {@link #nextInputBuffer} is ready to be filled
+     * <p>A codec recovery that another thread has asked for comes first, both before a buffer is
+     * handed out and while waiting for one. That thread is already parked, so this one has to join
+     * it before anything can move again.
+     *
+     * @return true if {@link #nextInputBuffer} is ready to be filled. False means the caller must
+     *         request an IDR frame.
      */
     private boolean fetchNextInputBuffer() {
         long startTime;
         boolean codecRecovered;
 
         if (nextInputBuffer != null) {
-            // We already have an input buffer
-            return true;
+            // We already have an input buffer, fetched right after the previous frame. The decoder
+            // may have failed since then, and usually it is the renderer thread that finds out. A
+            // codec that fails can release its buffers on the spot, and native writes picture data
+            // through a raw pointer, so handing this one out would mean writing to freed memory.
+            // Recover first, which also drops the buffer. In the usual case this is one volatile
+            // read.
+            return !doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
         }
 
         startTime = SystemClock.uptimeMillis();
@@ -1959,7 +1991,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // already blocked 10 ms inside dequeueInputBuffer(), so the clock read costs
             // nothing measurable and never runs at all in the steady state - the common case
             // returns on the first call.
-            while (nextInputBufferIndex < 0 && !stopping) {
+            //
+            // Also given up as soon as a recovery is pending. The renderer thread is then parked
+            // until this thread joins it, so it returns no output buffers, and a decoder that needs
+            // one back before it accepts more input would keep us here for the whole threshold.
+            while (nextInputBufferIndex < 0 && !stopping &&
+                    codecRecoveryType.get() == CR_RECOVERY_TYPE_NONE) {
                 nextInputBufferIndex = videoDecoder.dequeueInputBuffer(10000);
 
                 if (nextInputBufferIndex < 0 &&
@@ -2047,10 +2084,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      */
     // !!! May be called even if setup()/start() fails !!!
     public void prepareForStop() {
-        // stop() calls this again unconditionally, so the debug summary below has to know whether
-        // this is the first pass
-        boolean alreadyStopping = stopping;
-
         // Let the decoding code know to ignore codec exceptions now
         stopping = true;
 
@@ -2094,7 +2127,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // it, but that is a guarantee about the toolchain rather than about this rule. warning() is
         // preserved by that file on purpose, so it survives either way. This is the one build that
         // can emit this line; it is not worth making it depend on a shrinker detail.
-        if (BuildConfig.DEBUG && !alreadyStopping) {
+        //
+        // Once, because stop() calls this method again unconditionally. That has a flag of its own
+        // rather than going by 'stopping', which abandonDecoder() sets before this has ever run.
+        if (BuildConfig.DEBUG && !streamSummaryLogged) {
+            streamSummaryLogged = true;
             LimeLog.warning("Stream summary:"+RendererException.DELIMITER+buildStreamSummary(this));
         }
     }
@@ -2140,7 +2177,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     /** {@inheritDoc} Releases the codec. Only safe once {@link #stop()} has joined the threads. */
     @Override
     public void cleanup() {
-        videoDecoder.release();
+        // Null if recovery had to replace the decoder and could not; see abandonDecoder()
+        if (videoDecoder != null) {
+            videoDecoder.release();
+        }
     }
 
     /**
@@ -2661,6 +2701,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         updateFrameTracking(frameNumber, frameType);
 
+        // Timed by when common-c queued the frame, so this costs no clock read. Returning null sends
+        // native through abortPicData(), which requests the IDR frame.
+        if (stallDetector.isStalled(numFramesOut, frameType == MoonBridge.FRAME_TYPE_IDR, enqueueTimeUs)) {
+            activeWindowVideoStats.decoderStalls++;
+            LimeLog.warning("Decoder has stopped returning frames; requesting an IDR frame");
+            return null;
+        }
+
         boolean csdSubmittedForThisFrame = false;
         if (frameType == MoonBridge.FRAME_TYPE_IDR) {
             int csdResult = submitCsdBeforePicData();
@@ -2697,7 +2745,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * {@link #doCodecRecoveryIfRequired} nulls it - which is the use-after-free the two-phase
      * protocol is designed to make impossible. Guarding would convert a loud, diagnosable
      * NullPointerException naming this method into a silent dropped frame, and that exception is
-     * the only free detector we have for the one hazard with no other instrument. Leave it.
+     * the only free detector we have for that hazard. Leave it.
+     *
+     * <p>It says nothing about a codec that fails by itself and releases its buffers without waiting
+     * for our recovery. {@link #fetchNextInputBuffer} checks for that before it hands a buffer out,
+     * which leaves only the time native spends copying.
      */
     @Override
     public int submitPicData(int bytesWritten) {
@@ -3314,6 +3366,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "Decoder stalls: "+renderer.globalVideoStats.decoderStalls+DELIMITER;
         str += "Frame losses: "+renderer.globalVideoStats.framesLost+" in "+renderer.globalVideoStats.frameLossEvents+" loss events"+DELIMITER;
         long[] videoRtp = MoonBridge.getRTPVideoStats();
         long[] audioRtp = MoonBridge.getRTPAudioStats();

@@ -37,6 +37,9 @@ class VideoStats {
     // short ones lose the same frames but look very different to the user.
     int frameLossEvents;
     int framesLost;
+    // Times the decoder went silent and an IDR frame was requested to wake it; see
+    // DecoderStallDetector. Zero on a healthy stream.
+    int decoderStalls;
     // Host-reported encode latency in tenths of a millisecond, only counted for frames that
     // carried it — hence the separate frame counter
     char minHostProcessingLatency;
@@ -88,6 +91,7 @@ class VideoStats {
         this.totalFramesRendered += other.totalFramesRendered;
         this.frameLossEvents += other.frameLossEvents;
         this.framesLost += other.framesLost;
+        this.decoderStalls += other.decoderStalls;
 
         // Both sides need the zero check, not just this one. Guarding only `this` still lets
         // Math.min(x, 0) collapse a real minimum to zero when the incoming window carried no host
@@ -127,6 +131,7 @@ class VideoStats {
         this.totalFramesRendered = other.totalFramesRendered;
         this.frameLossEvents = other.frameLossEvents;
         this.framesLost = other.framesLost;
+        this.decoderStalls = other.decoderStalls;
         this.minHostProcessingLatency = other.minHostProcessingLatency;
         this.maxHostProcessingLatency = other.maxHostProcessingLatency;
         this.totalHostProcessingLatency = other.totalHostProcessingLatency;
@@ -148,6 +153,7 @@ class VideoStats {
         this.totalFramesRendered = 0;
         this.frameLossEvents = 0;
         this.framesLost = 0;
+        this.decoderStalls = 0;
         this.minHostProcessingLatency = 0;
         this.maxHostProcessingLatency = 0;
         this.totalHostProcessingLatency = 0;

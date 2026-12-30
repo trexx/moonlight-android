@@ -276,6 +276,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
+    // UI thread only; see endStreamIfDecoderGaveUp()
+    private boolean decoderGaveUp;
 
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
@@ -512,6 +514,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         // We must use commit because the app will crash when we return from this function
                         tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
                         reportedCrash = true;
+                    }
+
+                    @Override
+                    public void notifyDecoderGaveUp() {
+                        runOnUiThread(() -> {
+                            decoderGaveUp = true;
+                            endStreamIfDecoderGaveUp();
+                        });
                     }
                 },
                 tombstonePrefs.getInt("CrashCount", 0),
@@ -2159,14 +2169,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
 
         runOnUiThread(() -> {
-            // Let the display go to sleep now
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-
-            // Stop processing controller input
-            controllerHandler.stop();
-
-            // Ungrab input
-            setInputGrabState(false);
+            releaseDisplayAndInput();
 
             if (!displayedFailureDialog) {
                 displayedFailureDialog = true;
@@ -2215,6 +2218,44 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
+    /** Undoes what {@link #connectionStarted} took for the stream. Runs on the UI thread. */
+    private void releaseDisplayAndInput() {
+        // Let the display go to sleep now
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        // Stop processing controller input
+        controllerHandler.stop();
+
+        // Ungrab input
+        setInputGrabState(false);
+    }
+
+    /**
+     * Ends the stream with an explanation if the decoder has given up while it was running. Without
+     * this the connection stays up and the last picture stays on screen until the user quits.
+     *
+     * <p>Leaving the stream takes the surface away, and the decoder cannot tell that from a fault.
+     * By the time this runs, {@link #surfaceDestroyed} has then ended the stream already and
+     * {@code connected} is false, so no dialog appears. It is also false if the decoder gave up
+     * before the stream was up, which is why {@link #connectionStarted} calls this too.
+     *
+     * <p>Runs on the UI thread.
+     */
+    private void endStreamIfDecoderGaveUp() {
+        if (!decoderGaveUp || !connected || displayedFailureDialog) {
+            return;
+        }
+
+        displayedFailureDialog = true;
+        LimeLog.severe("Ending the stream because the decoder gave up");
+
+        releaseDisplayAndInput();
+        stopConnection();
+
+        Dialog.displayDialog(this, getResources().getString(R.string.conn_terminated_title),
+                getResources().getString(R.string.decoder_gave_up_error), true);
+    }
+
     /** {@inheritDoc} Shows or clears the poor-connection warning overlay. */
     @Override
     public void connectionStatusUpdate(final int connectionStatus) {
@@ -2255,9 +2296,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Grab input (and so hide the mouse cursor) after a short delay. Grabbing before the
             // spinner is dismissed is undone when it goes, and even now can be too early to
-            // capture the pointer, so give the dismissal half a second to finish first.
+            // capture the pointer, so give the dismissal half a second to finish first. The stream
+            // can have ended by then, and grabbing again would undo the release that came with it.
             Handler h = new Handler(Looper.getMainLooper());
-            h.postDelayed(() -> setInputGrabState(true), 500);
+            h.postDelayed(() -> {
+                if (connected) {
+                    setInputGrabState(true);
+                }
+            }, 500);
 
             // Keep the display on
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2266,6 +2312,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             UiHelper.notifyStreamConnected(Game.this);
 
             hideSystemUi(1000);
+
+            endStreamIfDecoderGaveUp();
         });
 
         // Report this shortcut being used. ShortcutHelper does the IPC on its own background-

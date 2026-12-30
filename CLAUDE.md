@@ -158,6 +158,9 @@ Robolectric:
   skipped for the rest; split from `ControllerHandler`.
 - `HostShortcutNames` — when a host's launcher shortcut has to be written again; split from
   `ShortcutHelper`, which needs an `Activity`.
+- `DecoderStallDetector` — when a decoder that still takes frames has gone silent; split from
+  `MediaCodecDecoderRenderer`, which counts and logs it. Called once per frame on the submit thread,
+  so it is a final class handed a timestamp the frame already carries.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 

@@ -437,6 +437,11 @@ public class MediaCodecHelper {
      * Captured on the Homatics Box R 4K Plus (S905X4, Android 14): 3,442 consecutive discarded
      * frames over 57 seconds, with audio and input still running.
      *
+     * <p>That was before anything asked the host for an IDR frame when the output stops, which
+     * {@link DecoderStallDetector} now does. Another project found that one clears the same failure
+     * on an S905X5M. Whether it does on this box is not known, so the refusal stays; HARDWARE_TESTING.md
+     * section 45 has the experiment.
+     *
      * <p>Reported across the S905X4/S905X5M boxes in moonlight-stream/moonlight-android#1504,
      * where the same hardware worked under the old OMX decoders on Android 11 and broke when the
      * vendor moved to Codec2. Disabling the low latency options makes it survive longer at roughly

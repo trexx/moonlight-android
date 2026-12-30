@@ -27,6 +27,7 @@ class VideoStatsTest {
         stats.totalFramesRendered = 57;
         stats.frameLossEvents = 2;
         stats.framesLost = 3;
+        stats.decoderStalls = 5;
         stats.minHostProcessingLatency = 40;
         stats.maxHostProcessingLatency = 90;
         stats.totalHostProcessingLatency = 1500;
@@ -58,6 +59,7 @@ class VideoStatsTest {
             assertEquals(110, target.totalFramesPresented);
             assertEquals(4, target.frameLossEvents);
             assertEquals(6, target.framesLost);
+            assertEquals(10, target.decoderStalls);
             assertEquals(3000, target.totalHostProcessingLatency);
             assertEquals(50, target.framesWithHostProcessingLatency);
         }
@@ -219,6 +221,7 @@ class VideoStatsTest {
             assertEquals(source.totalFramesRendered, target.totalFramesRendered);
             assertEquals(source.frameLossEvents, target.frameLossEvents);
             assertEquals(source.framesLost, target.framesLost);
+            assertEquals(source.decoderStalls, target.decoderStalls);
             assertEquals(source.minHostProcessingLatency, target.minHostProcessingLatency);
             assertEquals(source.maxHostProcessingLatency, target.maxHostProcessingLatency);
             assertEquals(source.totalHostProcessingLatency, target.totalHostProcessingLatency);
@@ -277,6 +280,7 @@ class VideoStatsTest {
             assertEquals(0, stats.totalFramesRendered);
             assertEquals(0, stats.frameLossEvents);
             assertEquals(0, stats.framesLost);
+            assertEquals(0, stats.decoderStalls);
             assertEquals(0, stats.minHostProcessingLatency);
             assertEquals(0, stats.maxHostProcessingLatency);
             assertEquals(0, stats.totalHostProcessingLatency);

@@ -537,7 +537,8 @@ the shutdown path returns before the timing checks.
 - [ ] **A real hang is now reported while streaming.** Harder to provoke deliberately; if a
       decoder ever wedges mid-stream, the stream should end with a `DecoderHungException`
       after ~5 s rather than sitting on a frozen picture indefinitely. **This is a behaviour
-      change** — streams that previously froze forever now terminate with an error.
+      change** — streams that previously froze forever now terminate with an error. This covers a
+      decoder that stops *taking* frames. One that takes them and returns none is section 45's.
 - [ ] Ordinary stream exit is unaffected, and no `Dequeue input buffer ran long` lines appear
       during normal teardown.
 
@@ -1636,6 +1637,12 @@ The repeatable provocation is `setHdrMode()`, which promotes to a full codec res
 metadata change and resets the attempt counter, so it never exhausts its retries. Toggle HDR on the
 Windows host with **Win+Alt+B** (or Settings → System → Display → Use HDR) ~20 times during a
 stream.
+
+The argument covers our own recovery and nothing else. A codec that fails by itself can release its
+buffers without waiting for the barrier, and `fetchNextInputBuffer()` used to hand out the buffer it
+had fetched a frame earlier without looking. Since section 45 it checks for a pending recovery first,
+which leaves only the time native spends copying one frame. A failure there is not a
+`NullPointerException` but a native crash with `BridgeDrSubmitDecodeUnit` or `memcpy` on the stack.
 
 Preconditions, all of which silently produce zero recoveries if missed — check the log line, not
 the intent: HDR must be enabled in Moonlight's stream settings, the host display must be
@@ -3547,6 +3554,31 @@ Robolectric (outside this repository), the old order left the window's setting a
 - [ ] **More packets do no harm.** Moves are no longer merged into one per frame, so a pad or mouse
       that reports at 1000 Hz now sends that many. Watch for new stutter while moving a fast mouse.
 - [ ] The Homatics is unchanged: `1f` before and after.
+
+### Decoder failures — both boxes, the Homatics first
+
+Four changes. A buffer is no longer handed out, or waited for, while a recovery is pending. A decoder
+that takes frames and returns none for half a second leads to a request for an IDR frame, then again
+after 1, 2 and 4 seconds for as long as it stays silent. If the decoder cannot be configured on the
+surface any more, the stream ends with a dialog instead of a frozen picture. None of them does
+anything on a healthy stream except compare a few numbers per frame.
+
+- [ ] **No false alarms.** After an hour of ordinary streaming the summary's `Decoder stalls:` reads
+      `0` on both boxes, and `Decoder has stopped returning frames` is not in the log. Include a still
+      desktop for a few minutes, a stream started with a display mode switch, and a locked 30 fps
+      game. A count above zero with a smooth picture means the detector is wrong, not the decoder.
+- [ ] **HDR toggles recover at once.** Section 15.3's twenty toggles. Before, the decode thread could
+      sit out its 5-second limit while the renderer waited for it. No freeze should last longer than
+      about half a second, and `Dequeue input buffer ran long` should not appear with thousands of
+      milliseconds.
+- [ ] **Leaving still looks like leaving.** Press Home, press Back, and turn the TV off mid-stream,
+      ten times in all. `The video decoder on this device stopped working` must not appear: losing
+      the surface is the normal case here, not a fault.
+- [ ] **HEVC on the Homatics, as an experiment.** Make `isKnownBrokenHevcDecoder()` return false in a
+      local build and stream HEVC until the picture freezes. If it comes back within a second and
+      `Decoder stalls:` counts it, an IDR frame is enough on this box too, and refusing HEVC there can
+      be reconsidered. If the log repeats the request and the picture stays frozen, it is not, and the
+      refusal is right. Record how often it froze per hour either way.
 
 ### Debug builds no longer run common-c's FEC self-test — both boxes
 
