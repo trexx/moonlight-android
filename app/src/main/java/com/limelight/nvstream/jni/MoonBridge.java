@@ -492,6 +492,12 @@ public class MoonBridge {
 
     public static native int getPendingAudioDuration();
 
+    /**
+     * @return moonlight-common-c's clock, which stamps a frame's receive and enqueue times. Those can
+     *         only be compared with this: its epoch is its own.
+     */
+    public static native long getMicroseconds();
+
 
     // Indices into the arrays returned by getRTPAudioStats()/getRTPVideoStats().
     public static final int RTP_STAT_PACKETS       = 0; // audio or video packets, per stream

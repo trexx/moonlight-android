@@ -3629,8 +3629,8 @@ asks once and moves on, and the next frame waits for the buffer when it arrives.
       ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
       had a buffer and this change does nothing on that box. A large number next to fewer
       `Frame losses` than before is the improvement.
-- [ ] **Decode time does not rise.** Where the count is high, the next frame asks for the buffer
-      itself. Compare the decoder percentiles with section 28's.
+- [ ] **The wait does not just move.** Where the count is high, the next frame waits for the buffer
+      itself. `Enqueue to decoder` in a debug build's summary has that wait, and so has `End to end`.
 
 ### A frame larger than the decoder's input buffer — both boxes
 
@@ -3657,10 +3657,12 @@ Shield keeps it.
 - [ ] **Compare lost frames**, the build before this against this one, at the highest bitrate in use,
       over Wi-Fi and Ethernet, three runs each. Take `Frame losses:` from the summary, and
       `RcvbufErrors` from `adb shell cat /proc/net/snmp | grep Udp:` before and after each run.
-- [ ] **Compare delay.** The end-to-end and receive-to-enqueue percentiles of a debug build. A frame now
-      changes threads once more, which should cost well under a millisecond. **If the old build loses
-      nothing on this network and the new one is slower, go back:** delete the entry in
-      `DirectSubmit.TOO_SLOW_PREFIXES`.
+- [ ] **Compare delay.** `Enqueue to decoder` in a debug build's summary is the whole cost of this
+      change. A frame now changes threads once more, which should be well under a millisecond at p50.
+      A high p99 means that frames queue up behind a busy decoder. `End to end` includes it, and is the
+      number to compare between the two ways: switch by emptying `DirectSubmit.TOO_SLOW_PREFIXES`, not
+      by going back to an older build, whose `End to end` leaves this part out. **If direct submit is
+      faster and loses nothing on this network, go back to it:** delete the entry for good.
 - [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
 - [ ] `Direct submit: false` in the summary here, `true` on the Shield.
 

@@ -99,7 +99,7 @@
     <!-- The worst single frame, not an average. Every other row here is a mean over the window,
          and a mean cannot show a hitch: one 200 ms frame moves a sixty-frame average by 3 ms and
          is gone at the next rollover. -->
-    <string name="perf_overlay_worstframe">Worst frame to decoder: %1$.2f ms</string>
+    <string name="perf_overlay_worstframe">Worst frame reception: %1$.2f ms</string>
     <string name="perf_overlay_presentgaps">Presentation gaps: %1$d (worst: %2$.1f ms)</string>
     <string name="perf_overlay_presented">Released / presented by display: %1$d / %2$d</string>
 

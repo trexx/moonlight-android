@@ -216,6 +216,11 @@ Java_com_limelight_nvstream_jni_MoonBridge_stringifyPortFlags(JNIEnv *env, jclas
 }
 
 JNIEXPORT jlong JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_getMicroseconds(JNIEnv *env, jclass clazz) {
+    return (jlong)LiGetMicroseconds();
+}
+
+JNIEXPORT jlong JNICALL
 Java_com_limelight_nvstream_jni_MoonBridge_getEstimatedRttInfo(JNIEnv *env, jclass clazz) {
     uint32_t rtt, variance;
 

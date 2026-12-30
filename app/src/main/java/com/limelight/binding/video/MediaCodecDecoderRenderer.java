@@ -1870,10 +1870,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final long[] decodeStartRecvUs =
             BuildConfig.DEBUG ? new long[DECODE_START_SLOTS] : null;
 
-    // Receive-to-enqueue time for the frame currently being submitted, carried from
-    // updateFrameCounters() to recordDecodeStart() so the two halves of a frame's latency can be
-    // joined into one end-to-end sample. Both run on the submit thread for a given frame.
-    private long pendingRecvToEnqueueUs = -1;
+    // When the frame currently being submitted was received and enqueued, on moonlight-common-c's
+    // clock. Carried from updateFrameCounters() to recordDecodeStart(), which measures how long the
+    // frame took from there to the decoder, so that the end-to-end sample has no gap: with a decoder
+    // thread of common-c's own there is a queue in between, and on every box there can be a wait for an
+    // input buffer. Both run on the submit thread for a given frame. The first is -1 without a frame.
+    private long pendingReceiveTimeUs = -1;
+    private long pendingEnqueueTimeUs;
 
     // Debug-only percentile histograms. A session mean cannot tell a stream where every frame
     // takes 5 ms from one where most take 2 ms and a few take 60, and four identical 90-second
@@ -1881,6 +1884,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // finding.
     private final LatencyHistogram recvToEnqueueHist =
             BuildConfig.DEBUG ? new LatencyHistogram("Receive to enqueue") : null;
+    private final LatencyHistogram enqueueToDecoderHist =
+            BuildConfig.DEBUG ? new LatencyHistogram("Enqueue to decoder") : null;
     private final LatencyHistogram decoderHist =
             BuildConfig.DEBUG ? new LatencyHistogram("Decoder") : null;
     private final LatencyHistogram endToEndHist =
@@ -1964,7 +1969,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         decodeStartPtsUs[decodeStartPos] = timestampUs;
         decodeStartUptimeMs[decodeStartPos] = SystemClock.uptimeMillis();
         decodeStartNanos[decodeStartPos] = System.nanoTime();
-        decodeStartRecvUs[decodeStartPos] = pendingRecvToEnqueueUs;
+        if (pendingReceiveTimeUs >= 0) {
+            long nowUs = MoonBridge.getMicroseconds();
+            enqueueToDecoderHist.record(nowUs - pendingEnqueueTimeUs);
+            decodeStartRecvUs[decodeStartPos] = nowUs - pendingReceiveTimeUs;
+            // Parameter sets come through here too, ahead of their frame, and have no times
+            pendingReceiveTimeUs = -1;
+        }
+        else {
+            decodeStartRecvUs[decodeStartPos] = -1;
+        }
         decodeStartPos = (decodeStartPos + 1) % DECODE_START_SLOTS;
     }
 
@@ -1973,7 +1987,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private long streamStartUptimeMs;
 
     // Set by takeDecodeStartDelta() when it matches a slot, so the caller can pair the decoder
-    // time it just measured with that frame's receive-to-enqueue time. Single-threaded with
+    // time it just measured with that frame's time from receive to decoder. Single-threaded with
     // respect to the output loop, which is the only reader.
     private long lastMatchedRecvUs = -1;
     private long lastMatchedDecoderUs = -1;
@@ -2695,9 +2709,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         activeWindow.totalFrames++;
 
         if (!FRAME_RENDER_TIME_ONLY) {
-            // Count time from first packet received to enqueue time as receive time
-            // We will count DU queue time as part of decoding, because it is directly
-            // caused by a slow decoder.
+            // Count time from first packet received to enqueue time as receive time. The time from
+            // there to the decoder is in none of the release figures, because it would take another
+            // clock read per frame. Debug builds have enqueueToDecoderHist for it.
             long recvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
             activeWindow.totalTimeMs += recvToEnqueueUs / 1000;
 
@@ -2714,9 +2728,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         if (BuildConfig.DEBUG) {
             // Full microsecond resolution, unlike the truncating division above. Carried to
-            // recordDecodeStart() so the decoder half can be added to it per frame.
-            pendingRecvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
-            recvToEnqueueHist.record(pendingRecvToEnqueueUs);
+            // recordDecodeStart() so the rest of the way can be added to it per frame.
+            pendingReceiveTimeUs = receiveTimeUs;
+            pendingEnqueueTimeUs = enqueueTimeUs;
+            recvToEnqueueHist.record(enqueueTimeUs - receiveTimeUs);
         }
     }
 
@@ -3257,6 +3272,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void freezeLatencyHistograms() {
         if (BuildConfig.DEBUG) {
             recvToEnqueueHist.freeze();
+            enqueueToDecoderHist.freeze();
             decoderHist.freeze();
             endToEndHist.freeze();
         }
@@ -3289,6 +3305,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 getAverageReceiveToEnqueueLatency() + " ms receive-to-enqueue");
 
         LimeLog.info("Stream latency [" + label + "]: " + recvToEnqueueHist.summarise());
+        LimeLog.info("Stream latency [" + label + "]: " + enqueueToDecoderHist.summarise());
         LimeLog.info("Stream latency [" + label + "]: " + decoderHist.summarise());
         LimeLog.info("Stream latency [" + label + "]: " + endToEndHist.summarise());
     }
@@ -3516,6 +3533,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // cannot separate a uniformly slow stream from a fast one with a bad tail. These are
             // the same data as percentiles, in microseconds, and cover the decoder too. Prefer them.
             str += renderer.recvToEnqueueHist.summarise()+DELIMITER;
+            str += renderer.enqueueToDecoderHist.summarise()+DELIMITER;
             str += renderer.decoderHist.summarise()+DELIMITER;
             str += renderer.endToEndHist.summarise()+DELIMITER;
         }
