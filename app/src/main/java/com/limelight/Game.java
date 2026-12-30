@@ -2331,6 +2331,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             connected = true;
             connecting = false;
+            controllerHandler.onConnectionStarted();
 
             // Grab input (and so hide the mouse cursor) after a short delay. Grabbing before the
             // spinner is dismissed is undone when it goes, and even now can be too early to

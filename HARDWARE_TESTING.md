@@ -3741,6 +3741,24 @@ per frame, at the same speed, and slow movements add up.
 - [ ] **Mouse mode** from the stream menu: the pointer glides, a light push moves it slowly and steadily,
       and scrolling with the other stick is as fast as before.
 
+### The TV remote does not become player 1 — both boxes
+
+The host keeps the first type it is told for a player. If the remote's D-pad was pressed before the pad
+was used, player 1 was a plain pad for the whole stream, without motion or trigger rumble. Attached pads
+now come first, and a single pad is announced when the stream starts instead of with its first input.
+
+- [ ] **Press the remote's D-pad first**, then use the pad. The host log (Sunshine) shows the pad's real
+      type for controller 0, and rumble works. Afterwards the remote's D-pad still moves player 1.
+- [ ] **One pad, not touched**: the host shows a controller as soon as the stream starts.
+- [ ] **Two pads**: neither is announced at the start, and the one used first is player 1. If a TV
+      remote is used before either, both are numbered then, in the order Android lists them.
+- [ ] **Two pads with "Automatic gamepad presence detection" off.** Hold a trigger on one and switch the
+      other on. The trigger stays held in the game.
+- [ ] **Switch a pad on during a stream.** The host shows it after about two seconds without touching it,
+      once, and not twice for a pad on a cable that our driver takes over.
+- [ ] **Remote only, no pad on**: pressing its D-pad does not make a controller appear and vanish on the
+      host.
+
 ---
 
 ## Hardware still needed

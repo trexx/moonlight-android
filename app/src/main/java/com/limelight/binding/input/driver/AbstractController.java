@@ -27,12 +27,12 @@ public abstract class AbstractController {
     /** {@link #getPlayerNumber()} before the host has been told about this pad. */
     public static final int NO_PLAYER_NUMBER = -1;
 
-    // The host's player number for this pad, 0-based. Assigned by ControllerHandler on the pad's
-    // first input report, which is when a pad is numbered (and its arrival sent, or retried until
-    // the stream is up), and cleared when the pad goes away. Written on the driver thread,
-    // read on the UI thread by the game menu, hence volatile. Lives here rather than only on the
-    // handler's context so the menu, which holds the controller and nothing else, need not reach
-    // into the handler's maps from a thread that does not own them.
+    // The host's player number for this pad, 0-based. Assigned by ControllerHandler when the pad is
+    // numbered, which is on its first input report, or without one if it is the only pad that waits
+    // for a number or a TV remote is used. Cleared when the pad goes away. Written on the driver or
+    // the main thread, read on the UI thread by the game menu, hence volatile. Lives here rather than
+    // only on the handler's context so the menu, which holds the controller and nothing else, need not
+    // reach into the handler's maps.
     private volatile int playerNumber = NO_PLAYER_NUMBER;
 
     private UsbDriverListener listener;
@@ -59,8 +59,8 @@ public abstract class AbstractController {
 
     /**
      * @return the host's player number for this pad, 0-based, or {@link #NO_PLAYER_NUMBER} until
-     *         its first input report has been sent. It is what the game on the host calls this
-     *         pad, so it is what the game menu calls it too.
+     *         it has one. It is what the game on the host calls this pad, so it is what the game
+     *         menu calls it too.
      */
     public int getPlayerNumber() {
         return playerNumber;
