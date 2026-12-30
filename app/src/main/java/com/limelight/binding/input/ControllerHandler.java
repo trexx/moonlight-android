@@ -26,7 +26,6 @@ import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
-import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.KeyEvent;
@@ -98,8 +97,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     // How often a pad used as a mouse moves the pointer. About once per frame at 60 Hz.
     private static final int MOUSE_EMULATION_PERIOD_MS = 16;
 
-    private static final short MAX_GAMEPADS = 16; // Limited by bits in activeGamepadMask
-
     // Battery level is polled rather than pushed, so it's sampled at this interval
     private static final int BATTERY_RECHECK_INTERVAL_MS = 120 * 1000;
 
@@ -140,12 +137,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             // FIXME: Paddles?
     );
 
-    private final SparseArray<InputDeviceContext> inputDeviceContexts = new SparseArray<>();
-    private final SparseArray<UsbDeviceContext> usbDeviceContexts = new SparseArray<>();
+    private final DeviceTable<InputDeviceContext> inputDeviceContexts = new DeviceTable<>();
+    private final DeviceTable<UsbDeviceContext> usbDeviceContexts = new DeviceTable<>();
 
-    // What the in-game menu's battery label reads. Kept apart from the contexts above because
-    // those are touched from the USB driver thread (deviceAdded) and the label reads on the UI
-    // thread; iterating a SparseArray across that pair is a race, this store is not.
+    // What the in-game menu's battery label reads, by player number
     private final ControllerBatteries batteries = new ControllerBatteries();
 
     private final NvConnection conn;
@@ -161,10 +156,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private final Handler mainThreadHandler;
     private final HandlerThread backgroundHandlerThread;
     private final Handler backgroundThreadHandler;
-    private boolean stopped = false;
+    // Set on the main thread, read by the USB drivers' and the host's
+    private volatile boolean stopped = false;
 
     private final PreferenceConfiguration prefConfig;
-    private short currentControllers, initialControllers;
+
+    // Guards playerSlots and the numbering of every context. A pad is numbered on whichever thread
+    // its first input arrives, and two USB pads have two threads.
+    private final Object numberingLock = new Object();
+    private final PlayerSlots playerSlots;
 
     /**
      * Sets up device listening, rumble and sensor plumbing for a stream.
@@ -218,11 +218,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // most likely case.
         defaultContext.ignoreBack = true;
 
-        // Get the initially attached set of gamepads. As each gamepad receives
-        // its initial InputEvent, we will move these from this set onto the
-        // currentControllers set which will allow them to properly unplug
-        // if they are removed.
-        initialControllers = getAttachedControllerMask(activityContext);
+        playerSlots = new PlayerSlots(getAttachedControllerMask(activityContext));
 
         // Register ourselves for input device notifications
         inputManager.registerInputDeviceListener(this, null);
@@ -307,13 +303,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // Unregister our input device callbacks
         inputManager.unregisterInputDeviceListener(this);
 
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
+        var inputDevices = inputDeviceContexts.snapshot();
+        for (int i = 0; i < inputDevices.size(); i++) {
+            InputDeviceContext deviceContext = inputDevices.valueAt(i);
             deviceContext.destroy();
         }
 
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            UsbDeviceContext deviceContext = usbDevices.valueAt(i);
             deviceContext.destroy();
         }
     }
@@ -433,56 +431,63 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     /** Frees a controller's number and tells the host that player has left. */
     private void releaseControllerNumber(GenericControllerContext context) {
-        // If we reserved a controller number, remove that reservation
-        if (context.reservedControllerNumber) {
-            LimeLog.info("Controller number "+context.controllerNumber+" is now available");
-            currentControllers &= ~(1 << context.controllerNumber);
+        synchronized (numberingLock) {
+            // A report that is still under way on the device's own thread must not number it again
+            context.numberingDone = true;
 
-            // Only a reserved number is a pad's own. With multi-controller off every pad shares
-            // number 0, the last reporter's battery is the one shown, and nothing clears it until
-            // the stream ends - accepted, since that mode merges the pads for the host too.
-            batteries.clear(context.controllerNumber);
-        }
+            // If we reserved a controller number, remove that reservation
+            if (context.reservedControllerNumber) {
+                LimeLog.info("Controller number "+context.controllerNumber+" is now available");
+                playerSlots.release(context.controllerNumber);
 
-        if (context instanceof UsbDeviceContext usbContext) {
-            usbContext.device.setPlayerNumber(AbstractController.NO_PLAYER_NUMBER);
-        }
+                // Only a reserved number is a pad's own. With multi-controller off every pad shares
+                // number 0, the last reporter's battery is the one shown, and nothing clears it until
+                // the stream ends - accepted, since that mode merges the pads for the host too.
+                batteries.clear(context.controllerNumber);
+            }
 
-        if (!context.assignedControllerNumber) {
-            return;
-        }
-        context.assignedControllerNumber = false;
+            if (context instanceof UsbDeviceContext usbContext) {
+                usbContext.device.setPlayerNumber(AbstractController.NO_PLAYER_NUMBER);
+            }
 
-        // A device without a number of its own shares one with a pad that is still there: the
-        // touchpad half of a pad, a TV remote, or any pad with multi-controller off. Zeroes would
-        // release what that pad holds, so send its state without the device that is leaving.
-        GenericControllerContext remaining = context.reservedControllerNumber ?
-                null : findContextWithNumber(context.controllerNumber);
-        if (remaining != null) {
-            sendControllerInputPacket(remaining);
-        }
-        else {
-            // If this device sent data as a gamepad, zero the values before removing.
-            // We must do this after clearing the currentControllers entry so this
-            // causes the device to be removed on the server PC.
-            conn.sendControllerInput(context.controllerNumber, getActiveControllerMask(),
-                    (short) 0,
-                    (byte) 0, (byte) 0,
-                    (short) 0, (short) 0,
-                    (short) 0, (short) 0);
+            if (!context.assignedControllerNumber) {
+                return;
+            }
+            context.assignedControllerNumber = false;
+
+            // A device without a number of its own shares one with a pad that is still there: the
+            // touchpad half of a pad, a TV remote, or any pad with multi-controller off. Zeroes would
+            // release what that pad holds, so send its state without the device that is leaving.
+            GenericControllerContext remaining = context.reservedControllerNumber ?
+                    null : findContextWithNumber(context.controllerNumber);
+            if (remaining != null) {
+                sendControllerInputPacket(remaining);
+            }
+            else {
+                // If this device sent data as a gamepad, zero the values before removing.
+                // We must do this after releasing the number so this
+                // causes the device to be removed on the server PC.
+                conn.sendControllerInput(context.controllerNumber, getActiveControllerMask(),
+                        (short) 0,
+                        (byte) 0, (byte) 0,
+                        (short) 0, (short) 0,
+                        (short) 0, (short) 0);
+            }
         }
     }
 
     /** @return a device that sends as this controller number, or null if there is none */
     private GenericControllerContext findContextWithNumber(short controllerNumber) {
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            if (inputDeviceContexts.valueAt(i).isController(controllerNumber)) {
-                return inputDeviceContexts.valueAt(i);
+        var inputDevices = inputDeviceContexts.snapshot();
+        for (int i = 0; i < inputDevices.size(); i++) {
+            if (inputDevices.valueAt(i).isController(controllerNumber)) {
+                return inputDevices.valueAt(i);
             }
         }
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            if (usbDeviceContexts.valueAt(i).isController(controllerNumber)) {
-                return usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            if (usbDevices.valueAt(i).isController(controllerNumber)) {
+                return usbDevices.valueAt(i);
             }
         }
         return null;
@@ -528,15 +533,41 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * all share player 0 so that any pad drives the same host controller.
      *
      * <p>Once assigned, this is also where an arrival the host could not take yet is retried.
+     *
+     * <p>May run on any thread. No packet for a pad may overtake its arrival, or the host makes it a
+     * default one, so a thread that finds the numbering under way on another waits for it.
      */
     private void assignControllerNumberIfNeeded(GenericControllerContext context) {
-        if (context.assignedControllerNumber) {
-            if (context.arrivalPending) {
-                reportControllerArrival(context);
-            }
+        // Every packet after the first few comes through here
+        if (context.numberingDone) {
             return;
         }
 
+        synchronized (numberingLock) {
+            if (context.numberingDone) {
+                return;
+            }
+
+            if (!context.assignedControllerNumber) {
+                assignControllerNumber(context);
+            }
+            else if (context.arrivalPending) {
+                reportControllerArrival(context);
+            }
+            context.numberingDone = !context.arrivalPending;
+        }
+    }
+
+    /** Takes the lowest free number for this controller, or shares player 0's if there is none. */
+    private void reserveControllerNumber(GenericControllerContext context) {
+        LimeLog.info("Reserving the next available controller number");
+        int number = playerSlots.take();
+        context.reservedControllerNumber = number != PlayerSlots.NONE;
+        context.controllerNumber = (short) Math.max(number, 0);
+    }
+
+    /** The part of {@link #assignControllerNumberIfNeeded} that runs once per controller. */
+    private void assignControllerNumber(GenericControllerContext context) {
         if (context instanceof InputDeviceContext devContext) {
             LimeLog.info(devContext.name+" ("+context.id+") needs a controller number assigned");
             if (!devContext.external) {
@@ -544,22 +575,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 context.controllerNumber = 0;
             }
             else if (prefConfig.multiController && devContext.hasJoystickAxes) {
-                context.controllerNumber = 0;
-
-                LimeLog.info("Reserving the next available controller number");
-                for (short i = 0; i < MAX_GAMEPADS; i++) {
-                    if ((currentControllers & (1 << i)) == 0) {
-                        // Found an unused controller value
-                        currentControllers |= (1 << i);
-
-                        // Take this value out of the initial gamepad set
-                        initialControllers &= ~(1 << i);
-
-                        context.controllerNumber = i;
-                        context.reservedControllerNumber = true;
-                        break;
-                    }
-                }
+                reserveControllerNumber(context);
             }
             else if (!devContext.hasJoystickAxes) {
                 // If this device doesn't have joystick axes, it may be an input device associated
@@ -606,22 +622,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
         else {
             if (prefConfig.multiController) {
-                context.controllerNumber = 0;
-
-                LimeLog.info("Reserving the next available controller number");
-                for (short i = 0; i < MAX_GAMEPADS; i++) {
-                    if ((currentControllers & (1 << i)) == 0) {
-                        // Found an unused controller value
-                        currentControllers |= (1 << i);
-
-                        // Take this value out of the initial gamepad set
-                        initialControllers &= ~(1 << i);
-
-                        context.controllerNumber = i;
-                        context.reservedControllerNumber = true;
-                        break;
-                    }
-                }
+                reserveControllerNumber(context);
             }
             else {
                 LimeLog.info("Not reserving a controller number");
@@ -1155,7 +1156,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     /** @return bitmask of the player numbers currently in use, as the host expects to see them */
     private short getActiveControllerMask() {
         if (prefConfig.multiController) {
-            return (short)(currentControllers | initialControllers);
+            return playerSlots.mask();
         }
         else {
             // Only Player 1 is active with multi-controller disabled
@@ -1290,8 +1291,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // In order to properly handle controllers that are split into multiple devices,
         // we must aggregate all controllers with the same controller number into a single
         // device before we send it.
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            GenericControllerContext context = inputDeviceContexts.valueAt(i);
+        var inputDevices = inputDeviceContexts.snapshot();
+        for (int i = 0; i < inputDevices.size(); i++) {
+            GenericControllerContext context = inputDevices.valueAt(i);
             if (context.assignedControllerNumber &&
                     context.controllerNumber == controllerNumber &&
                     context.mouseEmulationActive == originalContext.mouseEmulationActive) {
@@ -1304,8 +1306,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 rightStickY = maxByMagnitude(rightStickY, context.rightStickY);
             }
         }
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            GenericControllerContext context = usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            GenericControllerContext context = usbDevices.valueAt(i);
             if (context.assignedControllerNumber &&
                     context.controllerNumber == controllerNumber &&
                     context.mouseEmulationActive == originalContext.mouseEmulationActive) {
@@ -2180,8 +2183,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return;
         }
 
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
+        var inputDevices = inputDeviceContexts.snapshot();
+        for (int i = 0; i < inputDevices.size(); i++) {
+            InputDeviceContext deviceContext = inputDevices.valueAt(i);
 
             if (deviceContext.isController(controllerNumber)) {
                 foundMatchingDevice = true;
@@ -2214,8 +2218,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         }
 
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            UsbDeviceContext deviceContext = usbDevices.valueAt(i);
 
             if (deviceContext.isController(controllerNumber)) {
                 foundMatchingDevice = vibrated = true;
@@ -2231,8 +2236,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            for (int i = 0; i < inputDeviceContexts.size(); i++) {
-                InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
+            var inputDevices = inputDeviceContexts.snapshot();
+            for (int i = 0; i < inputDevices.size(); i++) {
+                InputDeviceContext deviceContext = inputDevices.valueAt(i);
 
                 if (deviceContext.isController(controllerNumber)) {
                     deviceContext.leftTriggerMotor = leftTrigger;
@@ -2247,8 +2253,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         }
 
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            UsbDeviceContext deviceContext = usbDevices.valueAt(i);
 
             if (deviceContext.isController(controllerNumber)) {
                 deviceContext.device.rumbleTriggers(leftTrigger, rightTrigger);
@@ -2323,8 +2330,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // Report rate is restricted to <= 200 Hz without the HIGH_SAMPLING_RATE_SENSORS permission
         reportRateHz = (short) Math.min(200, reportRateHz);
 
-        for (int i = 0; i < inputDeviceContexts.size(); i++) {
-            InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
+        var inputDevices = inputDeviceContexts.snapshot();
+        for (int i = 0; i < inputDevices.size(); i++) {
+            InputDeviceContext deviceContext = inputDevices.valueAt(i);
 
             if (deviceContext.isController(controllerNumber)) {
                 // Store the desired report rate even if we don't have sensors. In some cases,
@@ -2382,8 +2390,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // USB-driven pads have no SensorManager to register with - their driver parses motion out
         // of every input report it reads and pushes it unconditionally - so recording what the
         // host asked for is the only gate available. reportControllerMotion() applies it.
-        for (int i = 0; i < usbDeviceContexts.size(); i++) {
-            UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            UsbDeviceContext deviceContext = usbDevices.valueAt(i);
 
             if (deviceContext.isController(controllerNumber)) {
                 switch (motionType) {
@@ -2413,8 +2422,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            for (int i = 0; i < inputDeviceContexts.size(); i++) {
-                InputDeviceContext deviceContext = inputDeviceContexts.valueAt(i);
+            var inputDevices = inputDeviceContexts.snapshot();
+            for (int i = 0; i < inputDevices.size(); i++) {
+                InputDeviceContext deviceContext = inputDevices.valueAt(i);
 
                 // Ignore input devices without an RGB LED
                 if (deviceContext.isController(controllerNumber) && deviceContext.hasRgbLed) {
@@ -3075,10 +3085,14 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public float rightStickDeadzoneRadius;
         public float triggerDeadzone;
 
-        public boolean assignedControllerNumber;
+        // Written under numberingLock. Volatile because the host's callbacks and the packets of
+        // other pads read them without it.
+        public volatile boolean assignedControllerNumber;
         public boolean reservedControllerNumber;
         /** Assigned, but the host has not been sent the arrival yet; see reportControllerArrival() */
         public boolean arrivalPending;
+        /** Numbered and known to the host, or gone. Nothing is left to do before a packet. */
+        public volatile boolean numberingDone;
         public short controllerNumber;
 
         public int inputMap = 0;
@@ -3101,7 +3115,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public volatile short gyroReportRateHz;
         public volatile short accelReportRateHz;
 
-        public boolean mouseEmulationActive;
+        // Switched on the main thread, read on the pad's
+        public volatile boolean mouseEmulationActive;
         public int mouseEmulationLastInputMap;
         private final StickMouse leftStickMouse = new StickMouse();
         private final StickMouse rightStickMouse = new StickMouse();
@@ -3623,6 +3638,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             this.assignedControllerNumber = oldContext.assignedControllerNumber;
             this.reservedControllerNumber = oldContext.reservedControllerNumber;
             this.arrivalPending = oldContext.arrivalPending;
+            this.numberingDone = oldContext.numberingDone;
             this.controllerNumber = oldContext.controllerNumber;
 
             // Copy state initialized in sendControllerArrival()

@@ -156,6 +156,8 @@ Robolectric:
   android.jar, so `NvHTTP` throws.
 - `ControllerButtonKeys` — which keycodes `handleButtonUp()` maps, so its minimum-hold sleep can be
   skipped for the rest; split from `ControllerHandler`.
+- `DeviceTable`, `PlayerSlots` — the attached controllers, readable from every thread that sends input,
+  and which player numbers are taken; split from `ControllerHandler`.
 - `AxisState`, `StickMouse` — how hat and trigger axes combine with the keys that report the same
   thing, and the pointer speed of a pad used as a mouse; split from `ControllerHandler`.
 - `HostShortcutNames` — when a host's launcher shortcut has to be written again; split from
