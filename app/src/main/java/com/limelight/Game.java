@@ -137,6 +137,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private static final int THREE_FINGER_TAP_THRESHOLD = 300;
 
+    // Every input class handled here; see onAttachedToWindow()
+    private static final int UNBUFFERED_INPUT_SOURCES =
+            InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
+            InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
+            InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
+            InputDevice.SOURCE_CLASS_POSITION | // Touchpads
+            InputDevice.SOURCE_CLASS_TRACKBALL; // Mice (pointer capture)
+
     // Soft-keyboard input, planned by TextKeyPlanner and drained on a timer. One queue for
     // keystrokes, fallback text and deletions alike, because they have to reach the host in the
     // order the IME produced them - a deletion that overtook the text it was deleting would
@@ -424,24 +432,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         View backgroundTouchView = findViewById(R.id.backgroundTouchView);
         backgroundTouchView.setOnTouchListener(this);
 
-        // Request unbuffered input event dispatching for all input classes we handle here.
-        // Without this, input events are buffered to be delivered in lock-step with VBlank,
-        // artificially increasing input latency while streaming.
-        streamView.requestUnbufferedDispatch(
-                InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
-                InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
-                InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
-                InputDevice.SOURCE_CLASS_POSITION | // Touchpads
-                InputDevice.SOURCE_CLASS_TRACKBALL // Mice (pointer capture)
-        );
-        backgroundTouchView.requestUnbufferedDispatch(
-                InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
-                InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
-                InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
-                InputDevice.SOURCE_CLASS_POSITION | // Touchpads
-                InputDevice.SOURCE_CLASS_TRACKBALL // Mice (pointer capture)
-        );
-
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
@@ -667,6 +657,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         setPreferredOrientationForCurrentDisplay();
     }
 
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Asks for input events as they happen. Without this, moves of a stick, trigger or mouse are
+     * held back and delivered in lock-step with VBlank, which adds up to one display frame of
+     * latency. Buttons are never held back.
+     *
+     * <p>Not in {@code onCreate()}, where these calls used to be. A view passes the request up to
+     * the window through its parents, and before the window is attached there is nothing at the top
+     * to receive it. Android 14 picks up what was asked for earlier when the window attaches, but
+     * Android 11 does not, so on the Shield the request was lost. Asking in both places would not
+     * help: a view ignores a request it has already made.
+     *
+     * <p>Once is enough. The window follows the view that has focus, and Android passes its request
+     * up again whenever the focus moves back to it. Check it with
+     * {@code dumpsys activity top | grep mUnbufferedInputSource}; see HARDWARE_TESTING.md section 45.
+     */
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+
+        streamView.requestUnbufferedDispatch(UNBUFFERED_INPUT_SOURCES);
+        // The background view is never focused, so only its pointer events are affected
+        findViewById(R.id.backgroundTouchView).requestUnbufferedDispatch(UNBUFFERED_INPUT_SOURCES);
+    }
 
     /** {@inheritDoc} Re-establishes pointer capture and the system UI state on regaining focus. */
     @Override

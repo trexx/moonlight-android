@@ -3528,6 +3528,26 @@ against a 16.7 ms target.
 
 Three changes for gaps found by reading other forks. None has been checked on a device.
 
+### Unbuffered input reaches the window — the Shield
+
+`Game` asked for unbuffered input in `onCreate()`. Android 11 drops a request made before the window
+is attached, so on the Shield stick and mouse moves were still delivered once per display frame: up
+to 16.7 ms late at 60 Hz, about 8 ms on average. That is arithmetic, not a measurement. The request
+is now made in `onAttachedToWindow()`. Run against the framework code of both versions under
+Robolectric (outside this repository), the old order left the window's setting at `0` on API 30 and
+`1f` on API 34; the new one gives `1f` on both.
+
+- [ ] **The setting is there.** During a stream:
+      `adb shell dumpsys activity top | grep mUnbufferedInputSource`. `1f` is right. `0` means
+      Android holds the events back until the next frame. Run it on the build before this one too,
+      where the Shield should say `0`.
+- [ ] **It can be felt, or not.** The manifest also sets NVIDIA's `com.nvidia.immediateInput`, and
+      nobody has checked whether that was already doing this job. Compare camera panning on a stick
+      and with a mouse, old build against new.
+- [ ] **More packets do no harm.** Moves are no longer merged into one per frame, so a pad or mouse
+      that reports at 1000 Hz now sends that many. Watch for new stutter while moving a fast mouse.
+- [ ] The Homatics is unchanged: `1f` before and after.
+
 ### Debug builds no longer run common-c's FEC self-test — both boxes
 
 Run `./gradlew clean` before the first debug build with this change. `ndk-build` recompiles a file
@@ -3580,6 +3600,7 @@ the old objects, self-test included. That happened while checking this change.
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
 | §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
+| §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
