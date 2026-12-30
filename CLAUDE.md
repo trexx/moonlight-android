@@ -165,6 +165,7 @@ Robolectric:
   same reason; split from `PairingManager` and `NvHTTP`.
 - `IdentityFiles` — reads and writes the client's certificate and key, and tells missing from unreadable;
   split from `AndroidCryptoProvider`.
+- `TrackRestarts` — how often a dead audio track is replaced; split from `AndroidAudioRenderer`.
 - `ControllerButtonKeys` — which keycodes `ControllerHandler` maps, so that the rest never waits in
   `TapQueue`; split from it.
 - `TapQueue` — how long the release of a short button tap waits, and what waits behind it; split from

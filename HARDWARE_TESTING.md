@@ -3879,6 +3879,15 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
 - [ ] **Start a 4K stream.** The log's `Best display mode` says 3840x2160, not 4096x2160, and the TV's own
       information screen agrees. The picture fills the screen and nothing is cut off at the sides.
 
+### Sound comes back after the TV or receiver was switched — both boxes
+
+With surround sound over HDMI, everything after such a switch used to be silent.
+
+- [ ] **Stream with 5.1 or 7.1 sound** and switch the TV or receiver to another input and back, or turn
+      the receiver off and on. The sound returns within about a second of the picture. The log has
+      `Replaced the audio track after its output went away`, and the number of replacements at the end.
+- [ ] **The same in stereo.** Android or AAudio does it alone there, usually without that line.
+
 ---
 
 ## Hardware still needed

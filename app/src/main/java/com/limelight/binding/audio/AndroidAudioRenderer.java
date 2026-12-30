@@ -4,6 +4,7 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
+import android.os.SystemClock;
 
 import com.limelight.LimeLog;
 import com.limelight.nvstream.av.audio.AudioRenderer;
@@ -24,7 +25,15 @@ import com.limelight.nvstream.jni.MoonBridge;
  */
 public class AndroidAudioRenderer implements AudioRenderer {
 
+    // Null while the output is gone and no new track could be opened yet
     private AudioTrack track;
+
+    // What setup() was asked for, to open the same track again
+    private int channelConfig;
+    private int sampleRate;
+    private int bytesPerFrame;
+
+    private final TrackRestarts restarts = new TrackRestarts();
 
     // Whether the platform actually granted PERFORMANCE_MODE_LOW_LATENCY, as opposed to it
     // having been requested. Asking is free; some TV boxes decline silently and land the track on
@@ -70,14 +79,10 @@ public class AndroidAudioRenderer implements AudioRenderer {
     /**
      * {@inheritDoc}
      *
-     * <p>Tries the four buffer and performance mode combinations from lowest to highest latency,
-     * keeping the first that the platform accepts.
+     * <p>See {@link #openTrack} for how the track is chosen.
      */
     @Override
     public int setup(MoonBridge.AudioConfiguration audioConfiguration, int sampleRate, int samplesPerFrame) {
-        int channelConfig;
-        int bytesPerFrame;
-
         switch (audioConfiguration.channelCount()) {
             case 2 -> channelConfig = AudioFormat.CHANNEL_OUT_STEREO;
             case 4 -> channelConfig = AudioFormat.CHANNEL_OUT_QUAD;
@@ -93,7 +98,21 @@ public class AndroidAudioRenderer implements AudioRenderer {
 
         // 2 bytes per sample, since the format is fixed at 16-bit PCM
         bytesPerFrame = audioConfiguration.channelCount() * samplesPerFrame * 2;
+        this.sampleRate = sampleRate;
 
+        // -2 if we couldn't create any audio track for playback
+        return openTrack() ? 0 : -2;
+    }
+
+    /**
+     * Opens and starts {@link #track}.
+     *
+     * <p>Tries the four buffer and performance mode combinations from lowest to highest latency,
+     * keeping the first that the platform accepts.
+     *
+     * @return false if it accepts none, and {@code track} is null
+     */
+    private boolean openTrack() {
         // We're not supposed to request less than the minimum
         // buffer size for our buffer, but it appears that we can
         // do this on many devices and it lowers audio latency.
@@ -155,12 +174,30 @@ public class AndroidAudioRenderer implements AudioRenderer {
             }
         }
 
-        if (track == null) {
-            // Couldn't create any audio track for playback
-            return -2;
+        return track != null;
+    }
+
+    /**
+     * Replaces the track after a failed write or a failed replacement, as often as
+     * {@link TrackRestarts} allows.
+     *
+     * <p>Android moves an ordinary track to the new output by itself. Not one that plays straight to the
+     * output, though, as surround sound does over HDMI: every write to it fails from then on, and the
+     * rest of the stream was silent.
+     */
+    private void replaceTrack() {
+        if (!restarts.tryRestart(SystemClock.uptimeMillis())) {
+            return;
         }
 
-        return 0;
+        if (track != null) {
+            track.release();
+            track = null;
+        }
+        if (openTrack()) {
+            restarts.onRestarted();
+            LimeLog.warning("Replaced the audio track after its output went away");
+        }
     }
 
     // Frames dropped because moonlight-common-c's queue was already too deep. Counted rather than
@@ -192,7 +229,12 @@ public class AndroidAudioRenderer implements AudioRenderer {
             // This will block until the write is completed. That can cause a backlog
             // of pending audio data, so we do the above check to bound how deep that
             // queue is allowed to get.
-            track.write(audioData, 0, audioData.length);
+            //
+            // A negative result means the output is gone. The samples are lost, like all others until
+            // there is a new track.
+            if (track == null || track.write(audioData, 0, audioData.length) < 0) {
+                replaceTrack();
+            }
         }
         else {
             droppedFrames++;
@@ -221,11 +263,16 @@ public class AndroidAudioRenderer implements AudioRenderer {
             LimeLog.warning("AudioTrack renderer dropped " + droppedFrames +
                     " frames to bound the decode queue depth");
         }
+        if (restarts.getRestarts() != 0) {
+            LimeLog.warning("AudioTrack was replaced " + restarts.getRestarts() + " times");
+        }
 
-        // Immediately drop all pending data
-        track.pause();
-        track.flush();
+        if (track != null) {
+            // Immediately drop all pending data
+            track.pause();
+            track.flush();
 
-        track.release();
+            track.release();
+        }
     }
 }

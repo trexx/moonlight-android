@@ -22,7 +22,8 @@ import com.limelight.nvstream.jni.MoonBridge;
  *
  * <p>That choice is remade only when the local output is rebuilt: at setup, and each time the
  * audio comes back from a pad to the TV. Route changes — HDMI replug or mode change, switching to
- * a soundbar, a Bluetooth device connecting — never reach here at all. They are recovered inside
+ * a soundbar, a Bluetooth device connecting — never reach here at all. {@link AndroidAudioRenderer}
+ * replaces a track that has died, and for the other path they are recovered inside
  * {@code aaudio_renderer.c}: AAudio reports {@code AAUDIO_ERROR_DISCONNECTED} to its error
  * callback, which reopens and restarts the stream on a detached thread. None of that involves
  * this class, and it is unaffected by there being no liveness check here.
