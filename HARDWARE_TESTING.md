@@ -3835,6 +3835,16 @@ stopped it: the host kept streaming, and the next start waited forever for it to
 - [ ] **A start that fails**, such as with the host's firewall closed, still ends with the error dialog,
       once.
 
+### Starting again right after a start that failed — both boxes
+
+Sunshine ignores a new launch for 10 s after one that never connected, and the stream then fails. The app
+now waits for the rest of that time, with the message "Waiting for the host to be ready…".
+
+- [ ] **Start an app, press Back while it connects, start it again at once.** It says it is waiting,
+      then connects within about 10 s. The log has `Waiting N ms for the host to drop the launch`.
+- [ ] **Back during that wait** closes the screen at once.
+- [ ] **Quit a running stream and start again.** No wait.
+
 ---
 
 ## Hardware still needed

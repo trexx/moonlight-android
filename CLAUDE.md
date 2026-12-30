@@ -151,6 +151,8 @@ Robolectric:
   it reports through an interface and `NvConnection` logs.
 - `ConnectionSlot` — which connection may use moonlight-core, and who gives it back when the user leaves
   while it starts; split from `NvConnection`.
+- `PendingLaunch` — how long a launch waits for Sunshine to drop the one before it; split from
+  `NvConnection`.
 - `ArrivalRetry` — whether a controller arrival the host could not take yet stays pending, and
   whether to log; split from `ControllerHandler`, which logs.
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an

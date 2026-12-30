@@ -9,8 +9,10 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.Build;
+import android.os.SystemClock;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -61,6 +63,7 @@ public class NvConnection {
     private final ConnectionSlot slot = new ConnectionSlot(connectionAllowed);
     // Whether moonlight-core began a stage. Only the thread that starts the connection uses it.
     private boolean stageStarted;
+    private static final PendingLaunch pendingLaunch = new PendingLaunch();
 
     private final boolean isMonkey;
     private final Context appContext;
@@ -244,6 +247,12 @@ public class NvConnection {
      */
     private LaunchRetry.Failure startApp() throws XmlPullParserException, IOException
     {
+        // First, so that what the host runs by then decides between launch and resume
+        waitForPendingLaunch();
+        if (slot.isStopped()) {
+            return LaunchRetry.Failure.definitive(null);
+        }
+
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
 
         String serverInfo = h.getServerInfo(true);
@@ -314,7 +323,7 @@ public class NvConnection {
         if (h.getCurrentGame(serverInfo) != 0) {
             try {
                 if (h.getCurrentGame(serverInfo) == app.getAppId()) {
-                    if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
+                    if (!launchApp(h, "resume", app.getAppId())) {
                         return LaunchRetry.Failure.retryable("Failed to resume existing session");
                     }
                 } else {
@@ -344,6 +353,23 @@ public class NvConnection {
         }
     }
 
+    /** Waits until the host is ready for a launch. See {@link PendingLaunch}. */
+    private void waitForPendingLaunch() throws InterruptedIOException {
+        long wait = pendingLaunch.remainingMs(context.serverCert, SystemClock.elapsedRealtime());
+        if (wait == 0) {
+            return;
+        }
+
+        LimeLog.info("Waiting " + wait + " ms for the host to drop the launch before this one");
+        context.connListener.stageRetrying(context.streamConfig.getApp().getAppName());
+        try {
+            slot.sleep(wait);
+        } catch (InterruptedException e) {
+            // Nobody interrupts this thread
+            throw new InterruptedIOException();
+        }
+    }
+
     /** Quits whatever the host is running, then launches the requested app in its place. */
     private LaunchRetry.Failure quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
@@ -370,11 +396,25 @@ public class NvConnection {
         return launchNotRunningApp(h, context);
     }
     
+    /**
+     * Sends the launch or resume, unless we have been stopped.
+     *
+     * @return true if the host accepted it
+     */
+    private boolean launchApp(NvHTTP h, String verb, int appId) throws IOException, XmlPullParserException {
+        if (slot.isStopped() || !h.launchApp(context, verb, appId, context.negotiatedHdr)) {
+            return false;
+        }
+
+        pendingLaunch.onAccepted(context.serverCert, SystemClock.elapsedRealtime());
+        return true;
+    }
+
     /** Launches an app on a host that currently has nothing running. */
     private LaunchRetry.Failure launchNotRunningApp(NvHTTP h, ConnectionContext context)
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
-        if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
+        if (!launchApp(h, "launch", context.streamConfig.getApp().getAppId())) {
             return LaunchRetry.Failure.retryable("Failed to launch application");
         }
         
@@ -516,6 +556,11 @@ public class NvConnection {
     /** Runs before each of moonlight-core's stages, inside {@code startConnection()}. */
     private void onStageStarting(int stage) {
         stageStarted = true;
+
+        if (stage == MoonBridge.STAGE_VIDEO_STREAM_START) {
+            // The stage before this one brought the control connection up
+            pendingLaunch.onConnected();
+        }
 
         // LiStartConnection() clears the interrupt when it begins. One from a stop() just before that
         // is lost, and the user would wait for the whole start to end.

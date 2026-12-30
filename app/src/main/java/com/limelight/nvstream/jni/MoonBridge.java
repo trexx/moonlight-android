@@ -149,6 +149,9 @@ public class MoonBridge {
 
     public static final byte LI_BATTERY_PERCENTAGE_UNKNOWN = (byte)0xFF;
 
+    /** The stage after the control connection comes up. Must match Limelight.h. */
+    public static final int STAGE_VIDEO_STREAM_START = 9;
+
     private static AudioRenderer audioRenderer;
     private static VideoDecoderRenderer videoRenderer;
     private static NvConnectionListener connectionListener;

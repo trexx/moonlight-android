@@ -15,8 +15,9 @@ public interface NvConnectionListener {
     /** A connection stage finished successfully. */
     void stageComplete(String stage);
     /**
-     * The app launch stage failed and will be tried again after a pause. Only that stage retries,
-     * and whether it does is NvConnection's decision (see {@code LaunchRetry}), not the listener's.
+     * The app launch stage is waiting for the host before it goes on: it failed and will be tried again
+     * after a pause, or the host is not ready for a launch yet. Only that stage retries, and whether it
+     * does is NvConnection's decision (see {@code LaunchRetry}), not the listener's.
      */
     void stageRetrying(String stage);
     /**
