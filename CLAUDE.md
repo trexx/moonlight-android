@@ -161,6 +161,8 @@ Robolectric:
 - `DecoderStallDetector` — when a decoder that still takes frames has gone silent; split from
   `MediaCodecDecoderRenderer`, which counts and logs it. Called once per frame on the submit thread,
   so it is a final class handed a timestamp the frame already carries.
+- `InputBufferSizing` — how large an input buffer to ask for after a frame did not fit; split from
+  `MediaCodecDecoderRenderer`, which restarts the codec.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 

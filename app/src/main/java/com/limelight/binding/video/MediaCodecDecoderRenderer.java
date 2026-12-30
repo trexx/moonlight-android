@@ -231,6 +231,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // because the submit thread reads it once per frame to see whether the decoder still answers.
     private volatile int numFramesOut;
 
+    // The input buffer size asked of the codec after a frame did not fit, or 0 to leave it to the
+    // codec. Written by the submit thread and read during a recovery it has joined.
+    private int requestedInputSize;
+    private int oversizedFrames;
+
+    // The largest input buffer use so far, and the smallest buffer it had to fit in. Submit thread
+    // only.
+    private int largestInputSize;
+    private int smallestInputCapacity = Integer.MAX_VALUE;
+
     // How often the decoder had no input buffer free right after taking a frame, so the next frame
     // had to ask again. Submit thread only.
     private int numPrefetchMisses;
@@ -723,6 +733,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             format.removeKey(MediaFormat.KEY_HDR_STATIC_INFO);
         }
 
+        // Set here rather than on the format when it is built, so that it also survives a recovery
+        // that recreates the codec from scratch
+        if (requestedInputSize != 0) {
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, requestedInputSize);
+        }
+
         LimeLog.info("Configuring with format: "+format);
 
         videoDecoder.configure(format, renderTarget.getSurface(), null, 0);
@@ -1091,6 +1107,38 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return true;
+    }
+
+    /**
+     * Restarts the codec with input buffers that a frame of this size fits in. The frame itself is
+     * lost, and the caller must request an IDR frame.
+     *
+     * <p>This used to crash the app. It still does if the codec was already asked for enough and gave
+     * too little, because then no keyframe will ever fit.
+     *
+     * @param inputSize bytes the frame takes up, including any parameter sets written before it
+     */
+    private void restartWithLargerInputBuffers(int inputSize) {
+        int newSize = InputBufferSizing.nextRequest(inputSize, requestedInputSize);
+        if (newSize == InputBufferSizing.GIVE_UP) {
+            IllegalArgumentException exception = new IllegalArgumentException(
+                    "Frame of "+inputSize+" bytes too large for input buffer "+nextInputBuffer.limit()+
+                    ", requested "+requestedInputSize);
+            if (!reportedCrash) {
+                reportedCrash = true;
+                crashListener.notifyCrash(exception);
+            }
+            throw new RendererException(this, exception);
+        }
+
+        LimeLog.warning("Frame of "+inputSize+" bytes does not fit the decoder's "+
+                nextInputBuffer.limit()+" byte input buffer; restarting with "+newSize);
+        oversizedFrames++;
+        requestedInputSize = newSize;
+
+        // A recovery that is already pending will use the new size too, so leave its type alone
+        codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART);
+        doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
     }
 
     /**
@@ -2974,14 +3022,17 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         numFramesIn++;
 
-        if (decodeUnitLength > nextInputBuffer.limit() - nextInputBuffer.position()) {
-            IllegalArgumentException exception = new IllegalArgumentException(
-                    "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
-            if (!reportedCrash) {
-                reportedCrash = true;
-                crashListener.notifyCrash(exception);
-            }
-            throw new RendererException(this, exception);
+        int inputSize = nextInputBuffer.position() + decodeUnitLength;
+        if (inputSize > largestInputSize) {
+            largestInputSize = inputSize;
+        }
+        if (nextInputBuffer.limit() < smallestInputCapacity) {
+            smallestInputCapacity = nextInputBuffer.limit();
+        }
+
+        if (inputSize > nextInputBuffer.limit()) {
+            restartWithLargerInputBuffers(inputSize);
+            return false;
         }
 
         pendingTimestampUs = timestampUs;
@@ -3405,6 +3456,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "Largest frame / input buffer: "+renderer.largestInputSize+" / "+
+                (renderer.largestInputSize == 0 ? 0 : renderer.smallestInputCapacity)+
+                " bytes ("+renderer.oversizedFrames+" did not fit)"+DELIMITER;
         str += "Input buffer not ready ahead of the frame: "+renderer.numPrefetchMisses+DELIMITER;
         str += "Decoder stalls: "+renderer.globalVideoStats.decoderStalls+DELIMITER;
         str += "Frame losses: "+renderer.globalVideoStats.framesLost+" in "+renderer.globalVideoStats.frameLossEvents+" loss events"+DELIMITER;

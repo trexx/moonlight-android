@@ -210,9 +210,10 @@ void BridgeDrCleanup(void) {
 //
 // It cannot, and the reason is not local to this function. Recovery only runs once every
 // codec-touching thread has marked itself quiesced, and this thread's flag is only ever set inside
-// doCodecRecoveryIfRequired(), which the Java side reaches from fetchNextInputBuffer() and
-// queueNextInputBuffer() - one on each side of this window, neither inside it. So this thread
-// cannot quiesce mid-copy, so recovery cannot complete mid-copy.
+// doCodecRecoveryIfRequired(), which the Java side reaches from fetchNextInputBuffer(), from
+// restartWithLargerInputBuffers() inside startPicData(), and from queueNextInputBuffer() - all of
+// them before or after this window, none inside it. So this thread cannot quiesce mid-copy, so
+// recovery cannot complete mid-copy.
 //
 // That makes the quiesce barrier load-bearing for memory safety, not just for codec state. Adding
 // any call that could reach doCodecRecoveryIfRequired() between the two phases would reintroduce

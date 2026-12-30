@@ -3628,6 +3628,19 @@ asks once and moves on, and the next frame waits for the buffer when it arrives.
 - [ ] **Decode time does not rise.** Where the count is high, the next frame asks for the buffer
       itself. Compare the decoder percentiles with section 28's.
 
+### A frame larger than the decoder's input buffer — both boxes
+
+Such a frame used to crash the app. The decoder is now restarted with a larger buffer and the host is
+asked for a new keyframe. Neither box's own buffer size is known, so this may never have been reachable.
+
+- [ ] **Read `Largest frame / input buffer:`** in the summary on both boxes, once at 1080p and once at
+      4K, each at the highest bitrate in use. Write the numbers down here. If the buffer is several
+      times the largest frame, there is nothing more to do.
+- [ ] **Force it.** In a local build start with `requestedInputSize = 100_000`, which any 4K keyframe
+      exceeds if the codec honours it. `does not fit the decoder's` should appear once, followed by
+      `Codec recovery attempt: 1`, and the picture should come back within a second. If the codec
+      ignores the small size, the line never appears and this cannot be forced on that box.
+
 ---
 
 ## Hardware still needed
