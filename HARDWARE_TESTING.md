@@ -3575,6 +3575,9 @@ anything on a healthy stream except compare a few numbers per frame.
 - [ ] **Leaving still looks like leaving.** Press Home, press Back, and turn the TV off mid-stream,
       ten times in all. `The video decoder on this device stopped working` must not appear: losing
       the surface is the normal case here, not a fault.
+- [ ] **Leaving during a recovery does not hang.** Toggle HDR on the host and press Back at the same
+      moment, twenty times. The app must return to the host's page each time. A request for a recovery
+      could slip in after the stream had begun to stop, and wait for threads that had already ended.
 - [ ] **HEVC on the Homatics, as an experiment.** Make `isKnownBrokenHevcDecoder()` return false in a
       local build and stream HEVC until the picture freezes. If it comes back within a second and
       `Decoder stalls:` counts it, an IDR frame is enough on this box too, and refusing HEVC there can

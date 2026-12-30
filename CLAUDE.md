@@ -163,6 +163,8 @@ Robolectric:
   so it is a final class handed a timestamp the frame already carries.
 - `InputBufferSizing` — how large an input buffer to ask for after a frame did not fit; split from
   `MediaCodecDecoderRenderer`, which restarts the codec.
+- `RecoveryBudget` — how many decoder recoveries are allowed before an error is fatal; split from
+  `MediaCodecDecoderRenderer`, which passes the time in.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 

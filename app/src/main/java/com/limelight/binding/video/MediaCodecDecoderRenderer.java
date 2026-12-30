@@ -62,7 +62,7 @@ import android.view.SurfaceHolder;
  *       rather than ramped reactively after frames have already been missed.</li>
  *   <li><b>Codec recovery.</b> Decoders die mid-stream, particularly on cheap TV boxes. Rather
  *       than dropping the connection, the three threads that touch the codec are quiesced, the
- *       codec is flushed, restarted or reset, and streaming resumes — see
+ *       codec is restarted, reset or created again, and streaming resumes — see
  *       {@link #doCodecRecoveryIfRequired(int)}.</li>
  * </ul>
  *
@@ -136,12 +136,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final Handler overlayHandler = new Handler(Looper.getMainLooper());
 
     // Codec recovery. Escalating strategies, tried in order of how much they disturb the stream:
-    // flush keeps the codec configured, restart stops and starts it, reset rebuilds it entirely.
-    private static final int CR_MAX_TRIES = 10;
+    // restart stops the codec and starts it again, reset rebuilds it entirely. A higher number
+    // replaces a lower one that is still pending.
+    //
+    // There is deliberately no flush. Nothing ever asked for one, and one project reports that
+    // flushing reboots similar Amlogic boxes.
+    //
+    // Read without a lock on the frame path, but only ever changed under codecRecoveryMonitor.
     private static final int CR_RECOVERY_TYPE_NONE = 0;
-    private static final int CR_RECOVERY_TYPE_FLUSH = 1;
-    private static final int CR_RECOVERY_TYPE_RESTART = 2;
-    private static final int CR_RECOVERY_TYPE_RESET = 3;
+    private static final int CR_RECOVERY_TYPE_RESTART = 1;
+    private static final int CR_RECOVERY_TYPE_RESET = 2;
     private final AtomicInteger codecRecoveryType = new AtomicInteger(CR_RECOVERY_TYPE_NONE);
     private final Object codecRecoveryMonitor = new Object();
 
@@ -152,7 +156,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int CR_FLAG_CHOREOGRAPHER = 0x4;
     private static final int CR_FLAG_ALL = CR_FLAG_INPUT_THREAD | CR_FLAG_RENDER_THREAD | CR_FLAG_CHOREOGRAPHER;
     private int codecRecoveryThreadQuiescedFlags = 0;
-    private int codecRecoveryAttempts = 0;
+    // Guarded by codecRecoveryMonitor
+    private final RecoveryBudget recoveryBudget = new RecoveryBudget();
 
     private MediaFormat inputFormat;
     private MediaFormat outputFormat;
@@ -943,7 +948,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * <p>{@link MediaCodec} cannot be recovered while other threads are inside it, so recovery is
      * a barrier: each thread marks itself quiesced here and blocks, and whichever thread is last
      * in performs the recovery on everyone's behalf before waking the others. Recovery escalates
-     * — flush, restart, reset, and finally recreating the decoder from scratch — with each step
+     * — restart, reset, and finally recreating the decoder from scratch — with each step
      * falling through to the next if it throws.
      *
      * <p>Deliberately does not check {@code stopping}: bailing out mid-barrier would leave the
@@ -995,25 +1000,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 nextInputBufferIndex = -1;
                 outputBufferQueue.clear();
 
-                // If we just need a flush, do so now with all threads quiesced.
-                if (codecRecoveryType.get() == CR_RECOVERY_TYPE_FLUSH) {
-                    LimeLog.warning("Flushing decoder");
-                    try {
-                        videoDecoder.flush();
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
-                    } catch (IllegalStateException e) {
-                        e.printStackTrace();
-
-                        // Something went wrong during the restart, let's use a bigger hammer
-                        // and try a reset instead.
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_RESTART);
-                    }
-                }
-
-                // We don't count flushes as codec recovery attempts
+                // NONE if prepareForStop() called the recovery off while this thread was on its way
+                // here. The other threads still have to be woken.
                 if (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
-                    codecRecoveryAttempts++;
-                    LimeLog.info("Codec recovery attempt: "+codecRecoveryAttempts);
+                    LimeLog.info("Codec recovery attempt: "+
+                            recoveryBudget.spend(SystemClock.uptimeMillis()));
                 }
 
                 // For "recoverable" exceptions, we can just stop, reconfigure, and restart.
@@ -1136,8 +1127,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         oversizedFrames++;
         requestedInputSize = newSize;
 
-        // A recovery that is already pending will use the new size too, so leave its type alone
-        codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART);
+        // A recovery that is already pending will use the new size too
+        raiseCodecRecovery(CR_RECOVERY_TYPE_RESTART);
         doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
     }
 
@@ -1166,11 +1157,59 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     /**
+     * Asks for a recovery, which runs once every codec thread has reached
+     * {@link #doCodecRecoveryIfRequired}. Does nothing if one at least as thorough is pending.
+     *
+     * <p>Takes the lock that {@link #prepareForStop} clears the request under, and looks at
+     * {@code stopping} again while holding it. Without that a request could slip in after the
+     * clearing, when some of the codec threads have already exited. The others would then wait for
+     * them for good, and leaving the stream would hang.
+     *
+     * @return false if the stream is being stopped, so there will be no recovery
+     */
+    private boolean raiseCodecRecovery(int type) {
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                return false;
+            }
+            if (codecRecoveryType.get() < type) {
+                codecRecoveryType.set(type);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Asks for a recovery after an error, unless there have been too many.
+     *
+     * @return true if the exception needs no further handling: a recovery is pending, or the stream
+     *         is being stopped and it no longer matters
+     */
+    private boolean requestCodecRecovery(int type, IllegalStateException e) {
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                return true;
+            }
+            if (recoveryBudget.isSpent(SystemClock.uptimeMillis())) {
+                return false;
+            }
+
+            LimeLog.warning(type == CR_RECOVERY_TYPE_RESTART ?
+                    "Decoder requires a restart" : "Decoder requires a reset");
+            e.printStackTrace();
+
+            // An error from when the budget was spent has turned out not to be the end. Left in place
+            // it would be reported for a later one, and keep the hang check in fetchNextInputBuffer()
+            // from ever failing.
+            initialException = null;
+            return raiseCodecRecovery(type);
+        }
+    }
+
+    /**
      * Classifies a codec exception and schedules recovery if it looks survivable.
      *
-     * <p>Recovery is capped at {@link #CR_MAX_TRIES}, past which the exception is treated as
-     * fatal — a codec that has failed ten times is not going to start working, and retrying
-     * forever would leave the user watching a frozen frame instead of an error.
+     * <p>Recovery is capped by {@link RecoveryBudget}, past which the exception is treated as fatal.
      *
      * @return true if the exception was transient and the caller should simply carry on
      */
@@ -1192,69 +1231,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
             LimeLog.severe(codecExc.getDiagnosticInfo());
 
-            // We can attempt a recovery or reset at this stage to try to start decoding again
-            if (codecRecoveryAttempts < CR_MAX_TRIES) {
-                // If the exception is non-recoverable or we already require a reset, perform a reset.
-                // If we have no prior unrecoverable failure, we will try a restart instead.
-                if (codecExc.isRecoverable()) {
-                    if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                        LimeLog.info("Decoder requires restart for recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART)) {
-                        LimeLog.info("Decoder flush promoted to restart for recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET && codecRecoveryType.get() != CR_RECOVERY_TYPE_RESTART) {
-                        throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                    }
-                }
-                else if (!codecExc.isRecoverable()) {
-                    if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder requires reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder flush promoted to reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_RESTART, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder restart promoted to reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET) {
-                        throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                    }
-                }
-
+            // A recoverable exception needs a restart. Anything else needs the codec rebuilt.
+            if (requestCodecRecovery(codecExc.isRecoverable() ?
+                    CR_RECOVERY_TYPE_RESTART : CR_RECOVERY_TYPE_RESET, e)) {
                 // The recovery will take place when all threads reach doCodecRecoveryIfRequired().
                 return false;
             }
         }
-        else {
+        else if (requestCodecRecovery(CR_RECOVERY_TYPE_RESET, e)) {
             // IllegalStateException was primarily used prior to the introduction of CodecException.
             // Recovery from this requires a full decoder reset.
             //
             // NB: CodecException is an IllegalStateException, so we must check for it first.
-            if (codecRecoveryAttempts < CR_MAX_TRIES) {
-                if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder requires reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder flush promoted to reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_RESTART, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder restart promoted to reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET) {
-                    throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                }
-
-                return false;
-            }
+            return false;
         }
 
         // Only throw if we're not in the middle of codec recovery
@@ -1978,14 +1967,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     /**
      * @return milliseconds the decoder held this frame, or -1 if its submit time is no longer
-     *         known - which happens after a flush, or if the decoder buffers more frames than
+     *         known - which happens after a recovery, or if the decoder buffers more frames than
      *         there are slots. Callers treat -1 as "no sample", so it is simply not counted.
      */
     private long takeDecodeStartDelta(long timestampUs) {
         for (int i = 0; i < DECODE_START_SLOTS; i++) {
             if (decodeStartPtsUs[i] == timestampUs) {
                 // Clear the slot so a stale entry can't match a later frame that happens to
-                // reuse the timestamp after a flush resets the sequence.
+                // reuse the timestamp after a recovery resets the sequence.
                 decodeStartPtsUs[i] = -1;
                 lastMatchedDecoderUs = (System.nanoTime() - decodeStartNanos[i]) / 1000;
                 lastMatchedRecvUs = decodeStartRecvUs[i];
@@ -2305,13 +2294,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // pick up the HDR metadata change. This will happen on the next input
             // or output buffer.
 
-            // HACK: Reset codec recovery attempt counter, since this is an expected "recovery"
-            codecRecoveryAttempts = 0;
+            // An expected "recovery", which must not count against the ones errors may need
+            recoveryBudget.reset();
 
-            // Promote None/Flush to Restart and leave Reset alone
-            if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
-            }
+            raiseCodecRecovery(CR_RECOVERY_TYPE_RESTART);
         }
     }
 
