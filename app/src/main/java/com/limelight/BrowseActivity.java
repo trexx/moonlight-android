@@ -1225,9 +1225,9 @@ public class BrowseActivity extends Activity {
                         final String pinStr = PairingManager.generatePinString();
 
                         // Spin the dialog off in a thread because it blocks
-                        Dialog.displayDialog(BrowseActivity.this, getResources().getString(R.string.pair_pairing_title),
+                        Dialog.displayPersistentDialog(BrowseActivity.this, getResources().getString(R.string.pair_pairing_title),
                                 getResources().getString(R.string.pair_pairing_msg)+" "+pinStr+"\n\n"+
-                                getResources().getString(R.string.pair_pairing_help), false);
+                                getResources().getString(R.string.pair_pairing_help));
 
                         PairingManager pm = httpConn.getPairingManager();
 

@@ -3866,6 +3866,14 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
 - [ ] **A fresh installation** pairs with a host, and is still paired after the app has been stopped and
       started again.
 
+### Back and B close a message — both boxes
+
+- [ ] **Cause an error dialog in a stream**, such as by starting an app on a host that has just been
+      switched off. Back on the remote and B on a pad both do what OK does.
+- [ ] **The same on the host screen:** open a host's details, and add a host at an address where there is
+      none. On the Homatics Back takes another way through Android there than during a stream.
+- [ ] **The PIN for pairing** stays on the screen when Back or B is pressed.
+
 ---
 
 ## Hardware still needed

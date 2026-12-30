@@ -20,17 +20,19 @@ public class Dialog implements Runnable {
     private final String title;
     private final String message;
     private final Activity activity;
+    private final boolean cancelable;
     private final Runnable runOnDismiss;
 
     private AlertDialog alert;
 
     private static final ArrayList<Dialog> rundownDialogs = new ArrayList<>();
 
-    private Dialog(Activity activity, String title, String message, Runnable runOnDismiss)
+    private Dialog(Activity activity, String title, String message, boolean cancelable, Runnable runOnDismiss)
     {
         this.activity = activity;
         this.title = title;
         this.message = message;
+        this.cancelable = cancelable;
         this.runOnDismiss = runOnDismiss;
     }
 
@@ -50,7 +52,7 @@ public class Dialog implements Runnable {
 
     public static void displayDialog(final Activity activity, String title, String message, final boolean endAfterDismiss)
     {
-        activity.runOnUiThread(new Dialog(activity, title, message, new Runnable() {
+        activity.runOnUiThread(new Dialog(activity, title, message, true, new Runnable() {
             @Override
             public void run() {
                 if (endAfterDismiss) {
@@ -62,7 +64,25 @@ public class Dialog implements Runnable {
 
     public static void displayDialog(Activity activity, String title, String message, Runnable runOnDismiss)
     {
-        activity.runOnUiThread(new Dialog(activity, title, message, runOnDismiss));
+        activity.runOnUiThread(new Dialog(activity, title, message, true, runOnDismiss));
+    }
+
+    /**
+     * Shows a message that only OK closes, for something the user has to keep reading while the app goes
+     * on: the PIN to pair with. Back would look as if it cancelled the pairing, and the PIN would be gone.
+     */
+    public static void displayPersistentDialog(Activity activity, String title, String message)
+    {
+        activity.runOnUiThread(new Dialog(activity, title, message, false, () -> { }));
+    }
+
+    private void onClosedByUser() {
+        synchronized (rundownDialogs) {
+            rundownDialogs.remove(this);
+            alert.dismiss();
+        }
+
+        runOnDismiss.run();
     }
 
     /** {@inheritDoc} Shows the dialog on the UI thread. */
@@ -76,19 +96,16 @@ public class Dialog implements Runnable {
 
         alert.setTitle(title);
         alert.setMessage(message);
-        alert.setCancelable(false);
-        alert.setCanceledOnTouchOutside(false);
- 
-        alert.setButton(AlertDialog.BUTTON_POSITIVE, activity.getResources().getText(android.R.string.ok), new DialogInterface.OnClickListener() {
-              public void onClick(DialogInterface dialog, int which) {
-                  synchronized (rundownDialogs) {
-                      rundownDialogs.remove(Dialog.this);
-                      alert.dismiss();
-                  }
 
-                  runOnDismiss.run();
-              }
-        });
+        // Back does what OK does, as that is the only way on. So does B on a pad, which Android turns
+        // into Back when nothing else wants it. Left to the framework, because on Android 13 and later
+        // Back does not come as a key in the activities that opt in to that.
+        alert.setCancelable(cancelable);
+        alert.setCanceledOnTouchOutside(false);
+        alert.setOnCancelListener(dialog -> onClosedByUser());
+
+        alert.setButton(AlertDialog.BUTTON_POSITIVE, activity.getResources().getText(android.R.string.ok),
+                (dialog, which) -> onClosedByUser());
         alert.setOnShowListener(new DialogInterface.OnShowListener(){
 
             @Override
