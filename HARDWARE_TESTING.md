@@ -3874,6 +3874,11 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
       none. On the Homatics Back takes another way through Android there than during a stream.
 - [ ] **The PIN for pairing** stays on the screen when Back or B is pressed.
 
+### A 4K stream runs at 3840x2160 — both boxes, on a TV that also offers 4096x2160
+
+- [ ] **Start a 4K stream.** The log's `Best display mode` says 3840x2160, not 4096x2160, and the TV's own
+      information screen agrees. The picture fills the screen and nothing is cut off at the sides.
+
 ---
 
 ## Hardware still needed

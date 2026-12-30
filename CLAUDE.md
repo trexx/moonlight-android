@@ -138,6 +138,7 @@ Robolectric:
 - `StickCalibration` — split from `ProConController`, which needs a USB device.
 - `FramePacingSelector` — split from `Game`, which needs an `Activity` and a `Display`; it returns
   a `Decision` and `Game` logs it, rather than logging from inside the decision.
+- `DisplayModeLimit` — how wide a display mode a stream may choose; split from `Game`.
 - `PresentationTimestamps` — the PTS clock choice and uniqueness bump, split from the submit
   path in `MediaCodecDecoderRenderer`; static methods so the hot path pays no dispatch.
 - `HttpInterrupts` — was already pure apart from one log call; the caller logs instead.

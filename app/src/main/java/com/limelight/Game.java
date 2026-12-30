@@ -17,6 +17,7 @@ import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.driver.GipController;
 import com.limelight.binding.input.driver.XboxWiredGipController;
 import com.limelight.binding.input.touch.TouchContext;
+import com.limelight.binding.video.DisplayModeLimit;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.HdrMetadataMemory;
 import com.limelight.binding.video.FramePacingSelector;
@@ -827,6 +828,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("Current display mode: "+bestMode.getPhysicalWidth()+"x"+
                 bestMode.getPhysicalHeight()+"x"+bestMode.getRefreshRate());
 
+        int widestMode = DisplayModeLimit.widest(prefConfig.width, bestMode.getPhysicalWidth());
+
         for (Display.Mode candidate : display.getSupportedModes()) {
             boolean refreshRateReduced = candidate.getRefreshRate() < bestMode.getRefreshRate();
             boolean resolutionReduced = candidate.getPhysicalWidth() < bestMode.getPhysicalWidth() ||
@@ -837,8 +840,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             LimeLog.info("Examining display mode: "+candidate.getPhysicalWidth()+"x"+
                     candidate.getPhysicalHeight()+"x"+candidate.getRefreshRate());
 
-            if (candidate.getPhysicalWidth() > 4096 && prefConfig.width <= 4096) {
-                // Avoid resolutions options above 4K to be safe
+            if (candidate.getPhysicalWidth() > widestMode) {
                 continue;
             }
 
