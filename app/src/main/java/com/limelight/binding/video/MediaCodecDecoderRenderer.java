@@ -2163,6 +2163,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // Let the decoding code know to ignore codec exceptions now
         stopping = true;
 
+        // Overlay updates still waiting for the main thread must not run once the connection is gone
+        overlayHandler.removeCallbacksAndMessages(null);
+
         // Halt the rendering thread
         if (rendererThread != null) {
             rendererThread.interrupt();
@@ -2624,6 +2627,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
 
                 overlayHandler.post(() -> {
+                    // The text asks common-c for the round trip time, which takes a lock that is
+                    // destroyed when the connection stops. Bionic aborts the process on that.
+                    if (stopping) {
+                        return;
+                    }
+
                     updatePerfPlots(lastTwo, fps);
                     perfListener.onPerfPlots(perfPlots);
                     perfListener.onPerfUpdate(buildPerfOverlayText(lastTwo, fps, decoder));
