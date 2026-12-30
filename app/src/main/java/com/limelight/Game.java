@@ -1048,6 +1048,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Ungrab input to prevent further input device notifications
             setInputGrabState(false);
 
+            // A start that is still under way ends now. onStop() comes only when the next screen is
+            // up, and until then it could go on to launch or quit something on the host.
+            if (connecting) {
+                stopConnection();
+            }
+
             // Withdraw the display mode request now rather than when the window goes. Android
             // ignores it while the window animates out but honours it again from then until the
             // window is hidden, so a TV whose home screen runs in another mode went 59.94 -> 60
@@ -2115,7 +2121,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     /**
      * Tears the stream down in dependency order: stop feeding input, stop the decoder's
-     * presentation threads, then close the connection.
+     * presentation threads, then close the connection. Ends the attempt if it is not up yet.
      */
     private void stopConnection() {
         if (connecting || connected) {
@@ -2164,6 +2170,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * an error code and show nothing, which left the launch stuck on the retry message once
      * NvConnection ran out of attempts, and would have done the same for a native stage that
      * failed with code 0. Retrying is now NvConnection's call, made before this is reached.
+     *
+     * <p>The exception is a connection that we stopped ourselves, which can fail as a result.
      */
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
@@ -2172,6 +2180,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 spinner.dismiss();
                 spinner = null;
             }
+
+            if (!connecting) {
+                return;
+            }
+
+            // The connection has ended by itself. This is for everything around it.
+            stopConnection();
 
             if (!displayedFailureDialog) {
                 displayedFailureDialog = true;
@@ -2331,6 +2346,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 spinner = null;
             }
 
+            // The user has left in the meantime, and stopConnection() has seen to the rest
+            if (!connecting) {
+                return;
+            }
+
             connected = true;
             connecting = false;
             controllerHandler.onConnectionStarted();
@@ -2445,6 +2465,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (!attemptedConnection) {
             attemptedConnection = true;
+            connecting = true;
 
             // Update GameManager state to indicate we're "loading" while connecting
             UiHelper.notifyStreamConnecting(Game.this);
@@ -2521,9 +2542,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
-            if (connected) {
-                stopConnection();
-            }
+            // The connection may not be up yet, and would find no surface when it is
+            stopConnection();
         }
     }
 

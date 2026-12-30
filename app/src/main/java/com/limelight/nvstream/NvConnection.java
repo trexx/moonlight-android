@@ -57,7 +57,10 @@ public class NvConnection {
     private LimelightCryptoProvider cryptoProvider;
     private String uniqueId;
     private ConnectionContext context;
-    private static Semaphore connectionAllowed = new Semaphore(1);
+    private static final Semaphore connectionAllowed = new Semaphore(1);
+    private final ConnectionSlot slot = new ConnectionSlot(connectionAllowed);
+    // Whether moonlight-core began a stage. Only the thread that starts the connection uses it.
+    private boolean stageStarted;
 
     private final boolean isMonkey;
     private final Context appContext;
@@ -101,20 +104,36 @@ public class NvConnection {
         return new SecureRandom().nextInt();
     }
 
-    /** Ends the stream and releases the connection slot. Safe to call more than once. */
+    /**
+     * Ends the stream, or the attempt to start one. An attempt that moonlight-core was already busy
+     * with can still report that a stage failed, which the listener has to expect. Safe to call more
+     * than once.
+     */
     public void stop() {
-        // Interrupt any pending connection. This is thread-safe.
-        MoonBridge.interruptConnection();
+        // Under its lock the slot cannot pass to the next connection, which the interrupt would hit
+        synchronized (slot) {
+            if (!slot.stop()) {
+                // Nothing of ours is in moonlight-core. The launch thread sees for itself that it has
+                // to stop.
+                return;
+            }
+
+            // Interrupt any pending connection. This is thread-safe.
+            MoonBridge.interruptConnection();
+        }
 
         // Moonlight-core is not thread-safe with respect to connection start and stop, so
         // we must not invoke that functionality in parallel.
         synchronized (MoonBridge.class) {
-            MoonBridge.stopConnection();
-            MoonBridge.cleanupBridge();
-        }
+            // A start that failed has cleaned up already, and the next connection may be in
+            if (slot.isHeld()) {
+                MoonBridge.stopConnection();
+                MoonBridge.cleanupBridge();
 
-        // Now a pending connection can be processed
-        connectionAllowed.release();
+                // Now a pending connection can be processed
+                slot.release();
+            }
+        }
     }
 
     /** @throws IOException if the host's address can't be resolved, which aborts the connection */
@@ -328,6 +347,11 @@ public class NvConnection {
     /** Quits whatever the host is running, then launches the requested app in its place. */
     private LaunchRetry.Failure quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
+        // Of all requests, not this one once the user has left: it would close a game for nothing
+        if (slot.isStopped()) {
+            return LaunchRetry.Failure.definitive(null);
+        }
+
         try {
             if (!h.quitApp()) {
                 return LaunchRetry.Failure.retryable("Failed to quit previous session! You must quit it manually");
@@ -385,85 +409,119 @@ public class NvConnection {
      * <p>Returns immediately; success or failure arrives as
      * {@link NvConnectionListener#connectionStarted()} or a stage failure.
      */
-    public void start(final AudioRenderer audioRenderer, final VideoDecoderRenderer videoDecoderRenderer, final NvConnectionListener connectionListener)
+    public void start(AudioRenderer audioRenderer, VideoDecoderRenderer videoDecoderRenderer, NvConnectionListener connectionListener)
     {
-        new Thread(new Runnable() {
-            public void run() {
-                context.connListener = connectionListener;
-                context.videoCapabilities = videoDecoderRenderer.getCapabilities();
+        new Thread(() -> {
+            context.connListener = connectionListener;
+            context.videoCapabilities = videoDecoderRenderer.getCapabilities();
 
-                String appName = context.streamConfig.getApp().getAppName();
-
-                context.connListener.stageStarting(appName);
-
-                // Retried while the host may still be starting; see LaunchRetry. Every way out
-                // of the loop but success and teardown ends in exactly one stageFailed().
-                boolean launched = LaunchRetry.run(NvConnection.this::attemptLaunch,
-                        new LaunchRetry.Reporter() {
-                            @Override
-                            public void retrying(LaunchRetry.Failure failure, int attempt) {
-                                LimeLog.warning("Launch attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
-                                        + " failed, retrying: " + failure.message());
-                                context.connListener.stageRetrying(appName);
-                            }
-
-                            @Override
-                            public void failed(LaunchRetry.Failure failure, int attempt) {
-                                LimeLog.severe("Launch failed on attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
-                                        + (failure.retryable() ? "" : " (not retryable)") + ": " + failure.message());
-                                if (failure.message() != null) {
-                                    context.connListener.displayMessage(failure.message());
-                                }
-                                context.connListener.stageFailed(appName, failure.portFlags(), failure.errorCode());
-                            }
-                        },
-                        Thread::sleep);
-                if (!launched) {
-                    return;
-                }
-                context.connListener.stageComplete(appName);
-
-                ByteBuffer ib = ByteBuffer.allocate(16);
-                ib.putInt(context.riKeyId);
-
-                // Acquire the connection semaphore to ensure we only have one
-                // connection going at once.
-                try {
-                    connectionAllowed.acquire();
-                } catch (InterruptedException e) {
-                    context.connListener.displayMessage(e.getMessage());
-                    context.connListener.stageFailed(appName, 0, 0);
-                    return;
-                }
-
-                // Moonlight-core is not thread-safe with respect to connection start and stop, so
-                // we must not invoke that functionality in parallel.
-                synchronized (MoonBridge.class) {
-                    MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, connectionListener);
-                    int ret = MoonBridge.startConnection(context.serverAddress.address(),
-                            context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
-                            context.serverCodecModeSupport,
-                            context.negotiatedWidth, context.negotiatedHeight,
-                            context.streamConfig.getRefreshRate(), context.streamConfig.getBitrate(),
-                            context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
-                            context.streamConfig.getAudioConfiguration().toInt(),
-                            context.streamConfig.getSupportedVideoFormats(),
-                            context.streamConfig.getClientRefreshRateX100(),
-                            context.riKey.getEncoded(), ib.array(),
-                            context.videoCapabilities,
-                            context.streamConfig.getColorSpace(),
-                            context.streamConfig.getColorRange(),
-                            context.streamConfig.getEncryptionFlags());
-                    if (ret != 0) {
-                        // LiStartConnection() failed, so the caller is not expected
-                        // to stop the connection themselves. We need to release their
-                        // semaphore count for them.
-                        connectionAllowed.release();
-                        return;
-                    }
-                }
+            if (launch()) {
+                connect(audioRenderer, videoDecoderRenderer);
             }
         }).start();
+    }
+
+    /** @return true if the app is running. If false, the listener knows, unless we were stopped. */
+    private boolean launch() {
+        String appName = context.streamConfig.getApp().getAppName();
+
+        context.connListener.stageStarting(appName);
+
+        // Retried while the host may still be starting; see LaunchRetry. Every way out
+        // of the loop but success and teardown ends in exactly one stageFailed().
+        boolean launched = LaunchRetry.run(this::attemptLaunch,
+                new LaunchRetry.Reporter() {
+                    @Override
+                    public void retrying(LaunchRetry.Failure failure, int attempt) {
+                        LimeLog.warning("Launch attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
+                                + " failed, retrying: " + failure.message());
+                        context.connListener.stageRetrying(appName);
+                    }
+
+                    @Override
+                    public void failed(LaunchRetry.Failure failure, int attempt) {
+                        LimeLog.severe("Launch failed on attempt " + attempt + " of " + LaunchRetry.ATTEMPTS
+                                + (failure.retryable() ? "" : " (not retryable)") + ": " + failure.message());
+                        if (failure.message() != null) {
+                            context.connListener.displayMessage(failure.message());
+                        }
+                        context.connListener.stageFailed(appName, failure.portFlags(), failure.errorCode());
+                    }
+                },
+                slot::sleep, slot::isStopped);
+        if (launched) {
+            context.connListener.stageComplete(appName);
+        }
+        else if (slot.isStopped()) {
+            LimeLog.info("Stopped while launching");
+        }
+        return launched;
+    }
+
+    /** Has moonlight-core connect to the app that {@link #launch} started. */
+    private void connect(AudioRenderer audioRenderer, VideoDecoderRenderer videoDecoderRenderer) {
+        // Only one connection can be going at once
+        try {
+            if (!slot.acquire()) {
+                LimeLog.info("Stopped before connecting");
+                return;
+            }
+        } catch (InterruptedException e) {
+            // Nobody interrupts this thread
+            context.connListener.stageFailed(context.streamConfig.getApp().getAppName(), 0, 0);
+            return;
+        }
+
+        ByteBuffer ib = ByteBuffer.allocate(16);
+        ib.putInt(context.riKeyId);
+
+        // Moonlight-core is not thread-safe with respect to connection start and stop, so
+        // we must not invoke that functionality in parallel.
+        synchronized (MoonBridge.class) {
+            if (slot.isStopped()) {
+                // stop() saw that we hold the slot, so it gives it back
+                return;
+            }
+
+            MoonBridge.setupBridge(videoDecoderRenderer, audioRenderer, context.connListener, this::onStageStarting);
+            int ret = MoonBridge.startConnection(context.serverAddress.address(),
+                    context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
+                    context.serverCodecModeSupport,
+                    context.negotiatedWidth, context.negotiatedHeight,
+                    context.streamConfig.getRefreshRate(), context.streamConfig.getBitrate(),
+                    context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
+                    context.streamConfig.getAudioConfiguration().toInt(),
+                    context.streamConfig.getSupportedVideoFormats(),
+                    context.streamConfig.getClientRefreshRateX100(),
+                    context.riKey.getEncoded(), ib.array(),
+                    context.videoCapabilities,
+                    context.streamConfig.getColorSpace(),
+                    context.streamConfig.getColorRange(),
+                    context.streamConfig.getEncryptionFlags());
+            if (ret != 0) {
+                // LiStartConnection() failed and has undone what it did, so there is nothing left
+                // for stop() to do
+                MoonBridge.cleanupBridge();
+                slot.release();
+
+                // It reports the stage that failed, but not a refusal to begin with the first, such as
+                // for a host version it does not support
+                if (!stageStarted) {
+                    context.connListener.stageFailed(context.streamConfig.getApp().getAppName(), 0, ret);
+                }
+            }
+        }
+    }
+
+    /** Runs before each of moonlight-core's stages, inside {@code startConnection()}. */
+    private void onStageStarting(int stage) {
+        stageStarted = true;
+
+        // LiStartConnection() clears the interrupt when it begins. One from a stop() just before that
+        // is lost, and the user would wait for the whole start to end.
+        if (slot.isStopped()) {
+            MoonBridge.interruptConnection();
+        }
     }
     
     /** Sends relative mouse movement in host pixels. */

@@ -3819,6 +3819,22 @@ that pad's own buttons wait.
 - [ ] **Move the stick while tapping.** The movement stays smooth.
 - [ ] **The TV remote's volume keys** still change the volume at once.
 
+### Leaving while the stream starts really ends the attempt — both boxes
+
+Back during "Establishing connection" closed the screen, but the attempt went on. If it succeeded, nobody
+stopped it: the host kept streaming, and the next start waited forever for it to end.
+
+- [ ] **Press Back at once after choosing an app**, then choose it again. The second attempt connects.
+      The log says `Stopped while launching` or `Stopped before connecting`, or shows moonlight-core
+      giving up.
+- [ ] **Press Back a second or two later**, during moonlight-core's own stages. Same, and no error dialog
+      appears on the way out.
+- [ ] **Press Back just as the picture appears.** The next start works.
+- [ ] **With one game running, start another, confirm quitting the first, and press Back at once.** The
+      first game is still running on the host, unless the log shows that quitting had begun.
+- [ ] **A start that fails**, such as with the host's firewall closed, still ends with the error dialog,
+      once.
+
 ---
 
 ## Hardware still needed

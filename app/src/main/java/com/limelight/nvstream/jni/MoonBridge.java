@@ -1,6 +1,7 @@
 package com.limelight.nvstream.jni;
 
 import java.nio.ByteBuffer;
+import java.util.function.IntConsumer;
 
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.av.audio.AudioRenderer;
@@ -151,6 +152,7 @@ public class MoonBridge {
     private static AudioRenderer audioRenderer;
     private static VideoDecoderRenderer videoRenderer;
     private static NvConnectionListener connectionListener;
+    private static IntConsumer stageHook;
 
     static {
         System.loadLibrary("moonlight-core");
@@ -329,6 +331,9 @@ public class MoonBridge {
 
     /** Callback from native: a connection stage has begun. */
     public static void bridgeClStageStarting(int stage) {
+        if (stageHook != null) {
+            stageHook.accept(stage);
+        }
         if (connectionListener != null) {
             connectionListener.stageStarting(getStageName(stage));
         }
@@ -407,11 +412,16 @@ public class MoonBridge {
     /**
      * Registers the sinks the native library will call back into. Must be called before
      * {@link #startConnection}.
+     *
+     * @param stageHook run with the number of each stage about to start, on the thread that called
+     *                  {@code startConnection()}
      */
-    public static void setupBridge(VideoDecoderRenderer videoRenderer, AudioRenderer audioRenderer, NvConnectionListener connectionListener) {
+    public static void setupBridge(VideoDecoderRenderer videoRenderer, AudioRenderer audioRenderer,
+                                   NvConnectionListener connectionListener, IntConsumer stageHook) {
         MoonBridge.videoRenderer = videoRenderer;
         MoonBridge.audioRenderer = audioRenderer;
         MoonBridge.connectionListener = connectionListener;
+        MoonBridge.stageHook = stageHook;
     }
 
     /** Clears the registered sinks so late callbacks can't reach a torn-down session. */
@@ -419,6 +429,7 @@ public class MoonBridge {
         MoonBridge.videoRenderer = null;
         MoonBridge.audioRenderer = null;
         MoonBridge.connectionListener = null;
+        MoonBridge.stageHook = null;
     }
 
     public static native int startConnection(String address, String appVersion, String gfeVersion,

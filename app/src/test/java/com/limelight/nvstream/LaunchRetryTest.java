@@ -39,7 +39,7 @@ class LaunchRetryTest {
     @DisplayName("a first-time success reports nothing")
     void successReportsNothing() {
         Recorder recorder = new Recorder();
-        assertTrue(LaunchRetry.run(() -> null, recorder, recorder));
+        assertTrue(LaunchRetry.run(() -> null, recorder, recorder, () -> false));
         assertEquals(List.of(), recorder.events);
     }
 
@@ -49,7 +49,7 @@ class LaunchRetryTest {
         Recorder recorder = new Recorder();
         LaunchRetry.Failure notPaired = LaunchRetry.Failure.definitive("Device not paired with computer");
 
-        assertFalse(LaunchRetry.run(() -> notPaired, recorder, recorder));
+        assertFalse(LaunchRetry.run(() -> notPaired, recorder, recorder, () -> false));
         assertEquals(List.of("failed 1"), recorder.events);
         assertSame(notPaired, recorder.finalFailure);
     }
@@ -62,7 +62,7 @@ class LaunchRetryTest {
         LaunchRetry.Attempt attempt = () ->
                 ++calls[0] < 3 ? LaunchRetry.Failure.retryable("Failed to launch application") : null;
 
-        assertTrue(LaunchRetry.run(attempt, recorder, recorder));
+        assertTrue(LaunchRetry.run(attempt, recorder, recorder, () -> false));
         assertEquals(List.of("retry 1", "sleep " + LaunchRetry.RETRY_DELAY_MS,
                 "retry 2", "sleep " + LaunchRetry.RETRY_DELAY_MS), recorder.events);
     }
@@ -77,7 +77,7 @@ class LaunchRetryTest {
         Recorder recorder = new Recorder();
         LaunchRetry.Failure launchFailed = LaunchRetry.Failure.retryable("Failed to launch application");
 
-        assertFalse(LaunchRetry.run(() -> launchFailed, recorder, recorder));
+        assertFalse(LaunchRetry.run(() -> launchFailed, recorder, recorder, () -> false));
 
         List<String> expected = new ArrayList<>();
         for (int attempt = 1; attempt < LaunchRetry.ATTEMPTS; attempt++) {
@@ -98,7 +98,7 @@ class LaunchRetryTest {
                 ? LaunchRetry.Failure.retryable(null)
                 : LaunchRetry.Failure.definitive("The application is minimized.");
 
-        assertFalse(LaunchRetry.run(attempt, recorder, recorder));
+        assertFalse(LaunchRetry.run(attempt, recorder, recorder, () -> false));
         assertEquals(List.of("retry 1", "sleep " + LaunchRetry.RETRY_DELAY_MS, "failed 2"), recorder.events);
         assertEquals(2, calls[0]);
     }
@@ -123,13 +123,58 @@ class LaunchRetryTest {
         };
 
         try {
-            assertFalse(LaunchRetry.run(() -> LaunchRetry.Failure.retryable(null), reporter, interrupted));
+            assertFalse(LaunchRetry.run(() -> LaunchRetry.Failure.retryable(null), reporter, interrupted, () -> false));
             assertEquals(List.of("retry 1"), events);
             assertTrue(Thread.currentThread().isInterrupted());
         } finally {
             // Clear the flag so it does not leak into the next test on this thread.
             Thread.interrupted();
         }
+    }
+
+    @Test
+    @DisplayName("a connection stopped before the launch makes no attempt")
+    void stoppedBeforeLaunch() {
+        Recorder recorder = new Recorder();
+        int[] calls = {0};
+        LaunchRetry.Attempt attempt = () -> {
+            calls[0]++;
+            return null;
+        };
+        assertFalse(LaunchRetry.run(attempt, recorder, recorder, () -> true));
+        assertEquals(0, calls[0]);
+        assertEquals(List.of(), recorder.events);
+    }
+
+    @Test
+    @DisplayName("a connection stopped during an attempt reports neither a retry nor a failure")
+    void stoppedDuringAttempt() {
+        Recorder recorder = new Recorder();
+        boolean[] stopped = {false};
+        for (LaunchRetry.Failure failure : List.of(LaunchRetry.Failure.retryable("r"), LaunchRetry.Failure.definitive("d"))) {
+            stopped[0] = false;
+            LaunchRetry.Attempt attempt = () -> {
+                stopped[0] = true;
+                return failure;
+            };
+            assertFalse(LaunchRetry.run(attempt, recorder, recorder, () -> stopped[0]));
+        }
+        assertEquals(List.of(), recorder.events);
+    }
+
+    @Test
+    @DisplayName("a connection stopped during the pause makes no further attempt")
+    void stoppedDuringPause() {
+        Recorder recorder = new Recorder();
+        boolean[] stopped = {false};
+        int[] calls = {0};
+        LaunchRetry.Attempt attempt = () -> {
+            calls[0]++;
+            return LaunchRetry.Failure.retryable("r");
+        };
+        assertFalse(LaunchRetry.run(attempt, recorder, millis -> stopped[0] = true, () -> stopped[0]));
+        assertEquals(1, calls[0]);
+        assertEquals(List.of("retry 1"), recorder.events);
     }
 
     @Test
