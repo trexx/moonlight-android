@@ -3702,6 +3702,23 @@ decode. Everything else is the same in both.
 
 - [ ] **Type an emoji** in a text editor on the host. It arrives as itself, also between ordinary letters.
 
+### Sticks skip the soft keyboard's process — both boxes, pads Android drives
+
+The stream's window can receive text, and Android sends stick and captured mouse events of such a window
+through the keyboard's process before the app gets them. Buttons and keys were already taken earlier.
+The window now takes part only while the keyboard is open or opening. Another project measured 1.3 ms
+before and 0.7 ms after on an Android 14 tablet. Nothing has been measured on either box.
+
+- [ ] **The keyboard opens** from the menu and from the three-finger tap, within about half a second, ten
+      times in a row, also right after closing it.
+- [ ] **Typing works as before**: text arrives, the preview shows it, the d-pad moves around the keys, and
+      Back closes the keyboard and not the stream.
+- [ ] **After closing it**, sticks and buttons reach the game at once.
+- [ ] **Typing from a phone's remote app.** Without the keyboard open on the TV, the phone has no text
+      field to type into any more. Open it from the menu first.
+- [ ] **If the keyboard does not open**, delete `FLAG_ALT_FOCUSABLE_IM` in `Game.onCreate()` and in
+      `softKeyboardStep`. Nothing else depends on it.
+
 ---
 
 ## Hardware still needed

@@ -169,6 +169,8 @@ Robolectric:
   `MediaCodecHelper`, which cannot load on a JVM.
 - `HdrMetadataMemory` — what to remember of a host's HDR metadata for the next stream; `Game` loads
   and stores it.
+- `SoftKeyboardFocus` — when the stream's window takes part in soft keyboard input; `Game` changes the
+  window and asks for the keyboard.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask. `KeyboardTranslator.toWindowsKey()` is static and tested too.
 

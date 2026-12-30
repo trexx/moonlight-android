@@ -37,6 +37,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.SoftKeyboardFocus;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HdrSupport;
@@ -205,6 +206,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // dropped once per dismissal rather than on every insets change.
     private boolean imeWasVisible;
 
+    private final SoftKeyboardFocus softKeyboardFocus = new SoftKeyboardFocus();
+
+    private final Runnable softKeyboardStep = () -> {
+        switch (softKeyboardFocus.next()) {
+            case SHOW -> {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.show(WindowInsets.Type.ime());
+                }
+                scheduleSoftKeyboardStep(SoftKeyboardFocus.RETRY_MS);
+            }
+            case LEAVE -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            case NOTHING -> {}
+        }
+    };
+
     // Whether a drain is already pacing itself through the queue. Enqueuing must not restart it,
     // or a commit arriving mid-keystroke would collapse the dwell above to nothing.
     private boolean imeDrainScheduled;
@@ -353,7 +370,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // This replaces SYSTEM_UI_FLAG_LAYOUT_STABLE|LAYOUT_HIDE_NAVIGATION|LAYOUT_FULLSCREEN.
         UiHelper.layOutUnderSystemBars(getWindow());
 
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+        // FLAG_ALT_FOCUSABLE_IM keeps stick events from going through the soft keyboard's process
+        // on their way here; see SoftKeyboardFocus. toggleKeyboard() clears it.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
 
         // Re-hide the system bars whenever they reappear. This replaces the deprecated
         // setOnSystemUiVisibilityChangeListener; BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -391,6 +411,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     imeTextModel.reset();
                 }
                 imeWasVisible = imeVisible;
+                if (softKeyboardFocus.onVisibility(imeVisible)) {
+                    scheduleSoftKeyboardStep(SoftKeyboardFocus.CLOSE_MS);
+                }
 
                 refreshImePreview();
             }
@@ -1680,17 +1703,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // depending on the focus state of the moment, and it flips blind - so it could desync from
         // the keyboard actually on screen. imeWasVisible is the insets listener's own answer, so
         // this asks for the state it wants rather than for a flip.
-        WindowInsetsController controller = getWindow().getInsetsController();
-        if (controller == null) {
-            return;
-        }
-
         if (imeWasVisible) {
-            controller.hide(WindowInsets.Type.ime());
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.ime());
+            }
         }
         else {
-            controller.show(WindowInsets.Type.ime());
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            softKeyboardFocus.open();
+            scheduleSoftKeyboardStep(SoftKeyboardFocus.JOIN_MS);
         }
+    }
+
+    /** Replaces any step that is still due. */
+    private void scheduleSoftKeyboardStep(long delayMs) {
+        View decorView = getWindow().getDecorView();
+        decorView.removeCallbacks(softKeyboardStep);
+        decorView.postDelayed(softKeyboardStep, delayMs);
     }
 
     /**
