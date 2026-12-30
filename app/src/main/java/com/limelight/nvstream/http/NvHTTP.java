@@ -859,18 +859,11 @@ public class NvHTTP {
     /** @return the host's four-part version, for comparisons finer than the major version */
     public int[] getServerAppVersionQuad(String serverInfo) throws XmlPullParserException, IOException {
         String serverVersion = getServerVersion(serverInfo);
-        if (serverVersion == null) {
-            throw new IllegalArgumentException("Missing server version field");
+        int[] quad = HostReplies.parseVersion(serverVersion);
+        if (quad == null) {
+            throw new XmlPullParserException("Malformed appversion in host response: "+serverVersion);
         }
-        String[] serverVersionSplit = serverVersion.split("\\.");
-        if (serverVersionSplit.length != 4) {
-            throw new IllegalArgumentException("Malformed server version field: "+serverVersion);
-        }
-        int[] ret = new int[serverVersionSplit.length];
-        for (int i = 0; i < ret.length; i++) {
-            ret[i] = Integer.parseInt(serverVersionSplit[i]);
-        }
-        return ret;
+        return quad;
     }
 
     final private static char[] hexArray = "0123456789ABCDEF".toCharArray();

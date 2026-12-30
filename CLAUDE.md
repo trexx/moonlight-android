@@ -160,6 +160,8 @@ Robolectric:
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
   empty result, because `XmlPullParserException` cannot be constructed under the stubbed
   android.jar, so `NvHTTP` throws.
+- `HostReplies` — the hexadecimal fields and the version in a host's replies, null if malformed, for the
+  same reason; split from `PairingManager` and `NvHTTP`.
 - `ControllerButtonKeys` — which keycodes `ControllerHandler` maps, so that the rest never waits in
   `TapQueue`; split from it.
 - `TapQueue` — how long the release of a short button tap waits, and what waits behind it; split from

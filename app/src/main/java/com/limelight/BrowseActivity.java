@@ -1247,7 +1247,11 @@ public class BrowseActivity extends Activity {
                             success = true;
 
                             // Pin this certificate for later HTTPS use
-                            managerBinder.getComputer(computer.uuid).serverCert = pm.getPairedCert();
+                            ComputerDetails known = managerBinder.getComputer(computer.uuid);
+                            if (known != null) {
+                                known.serverCert = pm.getPairedCert();
+                            }
+                            // Otherwise the user has removed the host while it was pairing
 
                             // Invalidate reachability information after pairing to force
                             // a refresh before reading pair state again
