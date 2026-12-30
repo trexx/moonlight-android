@@ -231,6 +231,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // because the submit thread reads it once per frame to see whether the decoder still answers.
     private volatile int numFramesOut;
 
+    // How often the decoder had no input buffer free right after taking a frame, so the next frame
+    // had to ask again. Submit thread only.
+    private int numPrefetchMisses;
+
     // Submit thread only
     private final DecoderStallDetector stallDetector = new DecoderStallDetector();
 
@@ -1966,7 +1970,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         boolean codecRecovered;
 
         if (nextInputBuffer != null) {
-            // We already have an input buffer, fetched right after the previous frame. The decoder
+            // We already have an input buffer, taken by prefetchInputBuffer() after the last frame. The decoder
             // may have failed since then, and usually it is the renderer thread that finds out. A
             // codec that fails can release its buffers on the spot, and native writes picture data
             // through a raw pointer, so handing this one out would mean writing to freed memory.
@@ -2005,18 +2009,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
             }
 
-            // Get the backing ByteBuffer for the input buffer index
-            if (nextInputBufferIndex >= 0) {
-                // Using the new getInputBuffer() API on Lollipop allows
-                // the framework to do some performance optimizations for us
-                nextInputBuffer = videoDecoder.getInputBuffer(nextInputBufferIndex);
-                if (nextInputBuffer == null) {
-                    // According to the Android docs, getInputBuffer() can return null "if the
-                    // index is not a dequeued input buffer". I don't think this ever should
-                    // happen but if it does, let's try to get a new input buffer next time.
-                    nextInputBufferIndex = -1;
-                }
-            }
+            resolveNextInputBuffer();
         } catch (IllegalStateException e) {
             handleDecoderException(e);
             return false;
@@ -2065,6 +2058,52 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         return true;
+    }
+
+    /** Gets the memory behind {@link #nextInputBufferIndex}, if there is one. */
+    private void resolveNextInputBuffer() {
+        if (nextInputBufferIndex >= 0) {
+            nextInputBuffer = videoDecoder.getInputBuffer(nextInputBufferIndex);
+            if (nextInputBuffer == null) {
+                // According to the Android docs, getInputBuffer() can return null "if the
+                // index is not a dequeued input buffer". I don't think this ever should
+                // happen but if it does, let's try to get a new input buffer next time.
+                nextInputBufferIndex = -1;
+            }
+        }
+    }
+
+    /**
+     * Takes the buffer for the next frame if the decoder has one free, so that frame does not have
+     * to ask. Never waits: no frame needs the buffer yet.
+     *
+     * <p>It used to wait, for up to {@link #DECODER_HANG_THRESHOLD_MS}. Under direct submit this is
+     * the thread that reads video packets from the socket, so while a busy decoder kept it here the
+     * socket's buffer filled up and the kernel threw packets away. A decoder that was only slow for
+     * a moment then looked like a bad network. Now the next frame waits for its buffer in
+     * {@link #fetchNextInputBuffer}, and only once all of it has arrived.
+     *
+     * @return false if a codec recovery ran or is needed, so the caller must request an IDR frame.
+     *         Having no buffer yet is not a failure.
+     */
+    private boolean prefetchInputBuffer() {
+        boolean codecRecovered;
+
+        try {
+            nextInputBufferIndex = videoDecoder.dequeueInputBuffer(0);
+            resolveNextInputBuffer();
+
+            if (nextInputBuffer == null) {
+                numPrefetchMisses++;
+            }
+        } catch (IllegalStateException e) {
+            handleDecoderException(e);
+            return false;
+        } finally {
+            codecRecovered = doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
+        }
+
+        return !codecRecovered;
     }
 
     /** {@inheritDoc} Starts the presentation threads; the codec itself is already running. */
@@ -2289,9 +2328,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // to have it ready immediately when the next frame arrives.
         //
         // We must propagate the return value here in order to properly handle
-        // codec recovery happening in fetchNextInputBuffer(). If we don't, we'll
+        // codec recovery happening in prefetchInputBuffer(). If we don't, we'll
         // never get an IDR frame to complete the recovery process.
-        return fetchNextInputBuffer();
+        return prefetchInputBuffer();
     }
 
     /**
@@ -3366,6 +3405,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "Input buffer not ready ahead of the frame: "+renderer.numPrefetchMisses+DELIMITER;
         str += "Decoder stalls: "+renderer.globalVideoStats.decoderStalls+DELIMITER;
         str += "Frame losses: "+renderer.globalVideoStats.framesLost+" in "+renderer.globalVideoStats.frameLossEvents+" loss events"+DELIMITER;
         long[] videoRtp = MoonBridge.getRTPVideoStats();

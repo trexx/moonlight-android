@@ -3615,6 +3615,19 @@ sent reliably and could only be delayed. `patches/moonlight-common-c/0003` turns
       DualSense over Bluetooth on the Homatics. The old build should stutter now and then. If it does
       not, there was nothing to fix on this network. On Ethernet expect no difference.
 
+### A busy decoder no longer blocks the network — both boxes
+
+After each frame the submit thread fetches the buffer for the next one. If the decoder had none free
+it waited, for up to 5 seconds. With direct submit that is the thread reading video packets. It now
+asks once and moves on, and the next frame waits for the buffer when it arrives.
+
+- [ ] **How often it matters.** Read `Input buffer not ready ahead of the frame:` in the summary after
+      ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
+      had a buffer and this change does nothing on that box. A large number next to fewer
+      `Frame losses` than before is the improvement.
+- [ ] **Decode time does not rise.** Where the count is high, the next frame asks for the buffer
+      itself. Compare the decoder percentiles with section 28's.
+
 ---
 
 ## Hardware still needed
