@@ -3684,6 +3684,17 @@ on it: the decoder is still given the metadata, only earlier.
 - [ ] **A different display on the host**, or a virtual one of another brightness: one restart, then none
       in the next stream.
 
+### Four keys that arrived wrong — both boxes, any USB or Bluetooth keyboard
+
+Numpad Enter was sent as text, which games do not see. The extra key of ISO keyboards, next to the left
+Shift, was sent as the backslash key. Print Screen was sent with a code Windows does not use for it.
+
+- [ ] **Numpad Enter** works in a game, and types a new line in a text editor.
+- [ ] **The ISO key**, with the matching layout on the host: `\` and `|` on a British one, `<` and `>` on
+      a German one. The key next to Enter still types what it did.
+- [ ] **Print Screen** takes a screenshot on the host. Android may keep this key for itself.
+- [ ] **The Menu key** still opens a context menu.
+
 ---
 
 ## Hardware still needed

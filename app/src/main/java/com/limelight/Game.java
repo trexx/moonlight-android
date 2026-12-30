@@ -1273,12 +1273,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (event.isMetaPressed()) {
             modifier |= KeyboardPacket.MODIFIER_META;
         }
-        if (event.getKeyCode() == KeyEvent.KEYCODE_PLUS) {
-            // The host protocol only has the single US =/+ virtual key, which we send for both
-            // KEYCODE_EQUALS and KEYCODE_PLUS. Android's KEYCODE_PLUS is semantic rather than
-            // positional, so it arrives without a Shift modifier and would otherwise type '='.
-            modifier |= KeyboardPacket.MODIFIER_SHIFT;
-        }
+        modifier |= KeyboardTranslator.getImpliedModifiers(event.getKeyCode());
         return modifier;
     }
 
@@ -1549,7 +1544,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId(), event.getScanCode()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;
@@ -1625,7 +1620,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_UP, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId(), event.getScanCode()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;

@@ -29,6 +29,9 @@ class KeyMapperTest {
             "16,  0x51",  // KEY_Q          -> VK_Q
             "2,   0x31",  // KEY_1          -> VK_1
             "11,  0x30",  // KEY_0          -> VK_0
+            "86,  0xE2",  // KEY_102ND      -> VK_OEM_102
+            "99,  0x2C",  // KEY_SYSRQ      -> VK_SNAPSHOT. VK_PRINT is a key no keyboard has.
+            "127, 0x5D",  // KEY_COMPOSE    -> VK_APPS, the menu key
             "194, 0x87",  // KEY_F24        -> VK_F24, the last entry in the table
     })
     @DisplayName("maps known scancodes to their Windows virtual key codes")

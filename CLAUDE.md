@@ -170,7 +170,7 @@ Robolectric:
 - `HdrMetadataMemory` — what to remember of a host's HDR metadata for the next stream; `Game` loads
   and stores it.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
-  which needs an `InputDevice` to ask.
+  which needs an `InputDevice` to ask. `KeyboardTranslator.toWindowsKey()` is static and tested too.
 
 `SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second
