@@ -3759,6 +3759,16 @@ now come first, and a single pad is announced when the stream starts instead of 
 - [ ] **Remote only, no pad on**: pressing its D-pad does not make a controller appear and vanish on the
       host.
 
+### Wireless pads whose receiver is also a keyboard — both boxes
+
+A USB pad is left to Android if Android has an input device with the same IDs. Some 2.4 GHz receivers,
+such as 8BitDo's in Xbox mode, also have a keyboard or mouse with those IDs, and then nobody drove the
+pad. Only a gamepad counts now.
+
+- [ ] **Such a receiver**, if you have one: the pad works in a stream after the USB permission is given.
+- [ ] **Pads Android already drives on a cable** are still left to it, with the USB override setting off.
+      `Counting UsbDevice` in the log should not name them.
+
 ---
 
 ## Hardware still needed

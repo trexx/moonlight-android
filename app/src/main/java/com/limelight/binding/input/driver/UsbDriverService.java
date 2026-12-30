@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.IBinder;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.widget.Toast;
 
 import com.limelight.BuildConfig;
@@ -555,8 +556,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     }
 
     /**
-     * @return true if Android has already enumerated an input device with this VID/PID, meaning
-     *         a kernel driver is handling it and we should leave it alone
+     * @return true if Android has already enumerated a gamepad with this VID/PID, meaning a kernel
+     *         driver is handling it and we should leave it alone. A keyboard or mouse with the same
+     *         IDs says nothing about the pad; see {@link UsbInputRecognition}.
      */
     public static boolean isRecognizedInputDevice(UsbDevice device) {
         // Determine if this VID and PID combo matches an existing input device
@@ -569,7 +571,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             }
 
             if (inputDev.getVendorId() == device.getVendorId() &&
-                    inputDev.getProductId() == device.getProductId()) {
+                    inputDev.getProductId() == device.getProductId() &&
+                    UsbInputRecognition.isGamepad(inputDev.getSources(),
+                            inputDev.hasKeys(KeyEvent.KEYCODE_BUTTON_A)[0])) {
                 return true;
             }
         }
