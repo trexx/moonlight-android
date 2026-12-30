@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
@@ -1412,13 +1413,17 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * ramping reactively.
      *
      * Called once from the submit thread - moonlight-common-c's receive thread with direct submit,
-     * which also decrypts and depacketizes, or its decoder thread without - at the first IDR,
-     * by which point the renderer thread has published its TID. It used to be created from the
-     * presenting thread and cover that thread alone, with the reported window spanning only the
-     * release call: a few hundred microseconds against a 16.7 ms target, so every frame told the
-     * governor the app was idle and the heavy thread was not in the session at all. Now the
-     * session holds the submit thread, the renderer thread and, in BALANCED pacing, the
-     * Choreographer thread, and the window runs from submit to release (see lastSubmitNanos).
+     * or its decoder thread without - at the first IDR, by which point the renderer thread has
+     * published its TID. The receive thread is the one that decrypts, recovers lost packets and puts
+     * the frames together, so it has to be in the session either way. Without direct submit it never
+     * calls into Java, and is looked up by its name, which costs a few milliseconds once.
+     *
+     * The session used to be created from the presenting thread and cover that thread alone, with the
+     * reported window spanning only the release call: a few hundred microseconds against a 16.7 ms
+     * target, so every frame told the governor the app was idle and the heavy thread was not in the
+     * session at all. Now the session holds the receive and submit threads, the renderer thread and,
+     * in BALANCED pacing, the Choreographer thread, and the window runs from submit to release (see
+     * lastSubmitNanos).
      *
      * PerformanceHintManager is API 31, so this does nothing on an Android 11 box such as the
      * Shield TV. Failure is non-fatal: the session simply stays null and both report sites skip
@@ -1434,21 +1439,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return;
         }
 
-        // Duplicates are rejected by the API, hence the distinct-TID checks. getThreadId() is -1
+        // Duplicates are rejected by the API, hence distinct(). getThreadId() is -1
         // until the Choreographer thread has run, and one bad TID would cost the whole session.
         int submitTid = Process.myTid();
-        int rTid = rendererTid;
-        int cTid = (choreographerHandlerThread != null) ? choreographerHandlerThread.getThreadId() : 0;
-        int[] tids;
-        if (cTid > 0 && cTid != rTid && cTid != submitTid) {
-            tids = new int[] { submitTid, rTid, cTid };
-        }
-        else if (rTid != 0 && rTid != submitTid) {
-            tids = new int[] { submitTid, rTid };
-        }
-        else {
-            tids = new int[] { submitTid };
-        }
+        int receiveTid = ThreadLookup.find(ThreadLookup.OWN_THREADS, "VideoRecv");
+        int choreographerTid = choreographerHandlerThread != null ? choreographerHandlerThread.getThreadId() : 0;
+        int[] tids = IntStream.of(submitTid, receiveTid, rendererTid, choreographerTid)
+                .filter(tid -> tid > 0)
+                .distinct()
+                .toArray();
 
         // Target one stream frame interval. refreshRate here is the *stream* frame rate
         // passed to setup(), not the display's.

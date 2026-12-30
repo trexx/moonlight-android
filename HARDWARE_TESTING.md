@@ -3485,13 +3485,13 @@ measured the two paths; this makes its finding the rule.
 
 ### ADPF covers the submit thread and the whole frame — Homatics
 
-The session is created on the submit thread at the first IDR, covers that thread, the renderer and
-in balanced pacing the Choreographer thread, and is told the time from `startPicData()` to
+The session is created on the submit thread at the first IDR, covers that thread, the one that receives
+the video, the renderer and in balanced pacing the Choreographer thread, and is told the time from `startPicData()` to
 `releaseOutputBuffer()`. Before, it covered one thread and was told a few hundred microseconds
 against a 16.7 ms target.
 
-- [ ] `Created ADPF hint session` in logcat says `for 2 threads`, or 3 in balanced pacing, once per
-      stream.
+- [ ] `Created ADPF hint session` in logcat says `for 3 threads`, or 4 in balanced pacing, once per
+      stream. One less means that the receive thread was not found by its name.
 - [ ] **Whether the box acts on it.** Sample
       `adb shell cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq` a few times during a
       stream, before and after. If nothing differs, note it here: the change then costs a clock
