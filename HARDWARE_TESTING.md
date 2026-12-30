@@ -3807,6 +3807,18 @@ pads. In the menu the D-pad or left stick moves, A chooses and B goes back.
 - [ ] **Two pads**: the second one also moves in the menu, and does not play while it is open.
 - [ ] **Mouse mode** from the menu works for these pads.
 
+### Short button taps no longer stop the main thread — both boxes, pads Android drives
+
+A button let go within 25 ms is kept pressed until 25 ms are over, so that no game misses it. The main
+thread slept through that time and everything else waited: sticks, the other pads, the mouse. Now only
+that pad's own buttons wait.
+
+- [ ] **Tap A as fast as you can** in a game that counts presses, or on a pad test page on the host. No
+      press is lost and none sticks.
+- [ ] **Two buttons rolled quickly**, such as A then B: both arrive, in that order.
+- [ ] **Move the stick while tapping.** The movement stays smooth.
+- [ ] **The TV remote's volume keys** still change the volume at once.
+
 ---
 
 ## Hardware still needed

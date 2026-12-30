@@ -84,10 +84,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     // Hold Start this long to toggle mouse emulation mode
     private static final int START_DOWN_TIME_MOUSE_MODE_MS = 750;
 
-    // Minimum time a synthesised button press is held before release, so that a game polling
-    // input once per frame cannot miss it entirely
-    private static final int MINIMUM_BUTTON_DOWN_TIME_MS = 25;
-
     // Flags for buttons currently being emulated by a combination rather than pressed directly.
     // Tracked so the release of the combination doesn't leave the emulated button stuck down.
     private static final int EMULATING_SPECIAL = 0x1;
@@ -2585,56 +2581,74 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return true;
         }
 
-        int keyCode = handleRemapping(context, event);
+        int keyCode = resolveKeyCode(context, event);
         if (keyCode < 0) {
             return (keyCode == REMAP_CONSUME);
         }
 
-        if (prefConfig.flipFaceButtons) {
-            keyCode = handleFlipFaceButtons(keyCode);
-        }
-
-        // If the button hasn't been down long enough, sleep for a bit before sending the up event
-        // so a game polling input once per frame can't miss the press entirely.
-        //
-        // This blocks the main thread for up to MINIMUM_BUTTON_DOWN_TIME_MS, which also delays
-        // every other input event behind it. It is deliberately NOT converted to a postDelayed
-        // deferral: deferring the release without a per-button state machine loses input on a
-        // fast double-tap, which is precisely the case that triggers this path. Sequence:
-        //
-        //   t=0  down A  -> flag set, sent
-        //   t=10 up A    -> release deferred to t=25
-        //   t=15 down A  -> flag set, sent
-        //   t=25 deferred release fires -> clears a button that is physically still down
-        //
-        // Blocking merely time-shifts both presses; deferring drops the second one. A correct
-        // fix needs the pending release to be cancelled when the same button goes down again.
-        // Until that is written and tested on real hardware, blocking is the safer behaviour.
-        //
-        // Only worth it for a key the switch below actually maps. isGameControllerDevice() is
-        // true for every TV remote, so without the gate a remote's volume key blocked the UI
-        // thread for the full hold and then returned false to the keyboard path anyway.
-        //
-        // Measured from the event's own timestamps rather than the clock now, deliberately: the
-        // hold that matters is between the down packet and the up packet, and with the same
-        // dispatch latency on both events that is exactly eventTime - downTime. Reading
-        // uptimeMillis() here would subtract the down's latency from the hold instead.
-        int buttonDownTime = (int)(event.getEventTime() - event.getDownTime());
-        if (buttonDownTime < ControllerHandler.MINIMUM_BUTTON_DOWN_TIME_MS &&
-                ControllerButtonKeys.isMappedOnRelease(keyCode, event.getScanCode(), context.hasPaddles))
-        {
-            try {
-                Thread.sleep(ControllerHandler.MINIMUM_BUTTON_DOWN_TIME_MS - buttonDownTime);
-            } catch (InterruptedException e) {
-                e.printStackTrace();
-
-                // InterruptedException clears the thread's interrupt status. Since we can't
-                // handle that here, we will re-interrupt the thread to set the interrupt
-                // status back to true.
-                Thread.currentThread().interrupt();
+        // Only a key that the switch below maps may wait. The others go on to the keyboard path, and
+        // isGameControllerDevice() is true for every TV remote.
+        if (ControllerButtonKeys.isMapped(keyCode, event.getScanCode(), context.hasPaddles)) {
+            long now = SystemClock.uptimeMillis();
+            makeRoom(context);
+            if (context.taps.offerRelease(event, event.getDownTime(), event.getEventTime(), now)) {
+                scheduleWaitingButtons(context);
+                return true;
             }
         }
 
+        return releaseButton(context, keyCode, event);
+    }
+
+    /** @return the key after this device's remapping, or one of the {@code REMAP_} constants */
+    private int resolveKeyCode(InputDeviceContext context, KeyEvent event) {
+        int keyCode = handleRemapping(context, event);
+        return keyCode >= 0 && prefConfig.flipFaceButtons ? handleFlipFaceButtons(keyCode) : keyCode;
+    }
+
+    /** Has {@link #sendWaitingButtons} run when the first waiting event is due. */
+    private void scheduleWaitingButtons(InputDeviceContext context) {
+        mainThreadHandler.removeCallbacks(context.sendWaitingButtonsRunnable);
+        mainThreadHandler.postAtTime(context.sendWaitingButtonsRunnable, context.taps.nextTime());
+    }
+
+    /** Sends the buttons whose time has come. See {@link TapQueue}. */
+    private void sendWaitingButtons(InputDeviceContext context) {
+        KeyEvent event;
+        while (!stopped && (event = context.taps.poll(SystemClock.uptimeMillis())) != null) {
+            sendWaitingButton(context, event);
+        }
+        if (!stopped && !context.taps.isEmpty()) {
+            scheduleWaitingButtons(context);
+        }
+    }
+
+    /** Sends everything that waits, whether or not it is time. */
+    private void flushWaitingButtons(InputDeviceContext context) {
+        KeyEvent event;
+        while ((event = context.taps.pollEarly(SystemClock.uptimeMillis())) != null) {
+            sendWaitingButton(context, event);
+        }
+    }
+
+    private void makeRoom(InputDeviceContext context) {
+        if (context.taps.isFull()) {
+            flushWaitingButtons(context);
+        }
+    }
+
+    private void sendWaitingButton(InputDeviceContext context, KeyEvent event) {
+        int keyCode = resolveKeyCode(context, event);
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            pressButton(context, keyCode, event);
+        }
+        else {
+            releaseButton(context, keyCode, event);
+        }
+    }
+
+    /** @return true if the event was consumed */
+    private boolean releaseButton(InputDeviceContext context, int keyCode, KeyEvent event) {
         switch (keyCode) {
         case KeyEvent.KEYCODE_BUTTON_MODE:
             context.inputMap &= ~ControllerPacket.SPECIAL_BUTTON_FLAG;
@@ -2850,15 +2864,25 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return true;
         }
 
-        int keyCode = handleRemapping(context, event);
+        int keyCode = resolveKeyCode(context, event);
         if (keyCode < 0) {
             return (keyCode == REMAP_CONSUME);
         }
 
-        if (prefConfig.flipFaceButtons) {
-            keyCode = handleFlipFaceButtons(keyCode);
+        // Behind the release of a short tap, or the two would trade places
+        if (ControllerButtonKeys.isMapped(keyCode, event.getScanCode(), context.hasPaddles)) {
+            long now = SystemClock.uptimeMillis();
+            makeRoom(context);
+            if (context.taps.offerPress(event, now)) {
+                return true;
+            }
         }
 
+        return pressButton(context, keyCode, event);
+    }
+
+    /** @return true if the event was consumed */
+    private boolean pressButton(InputDeviceContext context, int keyCode, KeyEvent event) {
         switch (keyCode) {
         case KeyEvent.KEYCODE_BUTTON_MODE:
             context.hasMode = true;
@@ -3546,6 +3570,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // Whether batteryStateUpdateRunnable has been started
         public boolean batteryMonitored;
 
+        // Button events that must not go out yet
+        public final TapQueue<KeyEvent> taps = new TapQueue<>();
+        public final Runnable sendWaitingButtonsRunnable = () -> sendWaitingButtons(this);
+
         public final Runnable batteryStateUpdateRunnable = new Runnable() {
             @Override
             public void run() {
@@ -3640,6 +3668,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 vibrator.cancel();
             }
 
+            mainThreadHandler.removeCallbacks(sendWaitingButtonsRunnable);
             backgroundThreadHandler.removeCallbacks(enableSensorRunnable);
             backgroundThreadHandler.removeCallbacks(setLedStateRunnable);
 
@@ -3827,6 +3856,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         public void migrateContext(InputDeviceContext oldContext) {
+            flushWaitingButtons(oldContext);
+
             // What is held and which combination is in progress. Without this, a change while a
             // button was down released it on the host, and its key up was then taken for a second one.
             this.inputMap = oldContext.inputMap;

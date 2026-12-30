@@ -154,8 +154,10 @@ Robolectric:
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
   empty result, because `XmlPullParserException` cannot be constructed under the stubbed
   android.jar, so `NvHTTP` throws.
-- `ControllerButtonKeys` — which keycodes `handleButtonUp()` maps, so its minimum-hold sleep can be
-  skipped for the rest; split from `ControllerHandler`.
+- `ControllerButtonKeys` — which keycodes `ControllerHandler` maps, so that the rest never waits in
+  `TapQueue`; split from it.
+- `TapQueue` — how long the release of a short button tap waits, and what waits behind it; split from
+  `ControllerHandler`.
 - `DeviceTable`, `PlayerSlots` — the attached controllers, readable from every thread that sends input,
   and which player numbers are taken; split from `ControllerHandler`.
 - `UsbInputRecognition`, `RetakeLimit` — which of Android's input devices keep our USB drivers off a
