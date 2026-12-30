@@ -3854,6 +3854,12 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
 - [ ] **A host that freezes during the launch** (suspend the Sunshine process) ends with an error after
       2 minutes, and the launch is not sent again.
 
+### A host appears online although its local address is dead — both boxes
+
+- [ ] **Add a host by a second address** (a VPN or forwarded one), then make its local address
+      unreachable. It shows as online within a second or so, not after several.
+- [ ] **At home**, the log's `Parallel poll for … returned address` still names the local address.
+
 ---
 
 ## Hardware still needed

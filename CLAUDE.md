@@ -153,6 +153,8 @@ Robolectric:
   while it starts; split from `NvConnection`.
 - `PendingLaunch` — how long a launch waits for Sunshine to drop the one before it; split from
   `NvConnection`.
+- `PollSelection` — which of a host's addresses is used while all are being asked; split from
+  `ComputerManagerService`.
 - `ArrivalRetry` — whether a controller arrival the host could not take yet stays pending, and
   whether to log; split from `ControllerHandler`, which logs.
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
