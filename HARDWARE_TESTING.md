@@ -3719,6 +3719,20 @@ before and 0.7 ms after on an Android 14 tablet. Nothing has been measured on ei
 - [ ] **If the keyboard does not open**, delete `FLAG_ALT_FOCUSABLE_IM` in `Game.onCreate()` and in
       `softKeyboardStep`. Nothing else depends on it.
 
+### Controller state that went wrong when something else changed — both boxes
+
+- [ ] **Hold a stick and open the stream menu** with the other hand's Start. The character stops while the
+      menu is open. Before, it kept running. Pads Android drives; USB-driven ones are below.
+- [ ] **Unplug or switch off a second device** while player 1 holds something: a TV remote whose D-pad was
+      used, or a second pad with multi-controller off. Player 1 keeps what is held.
+- [ ] **Rumble** reaches only the pad it is for, also when another pad is on but has not been used yet.
+- [ ] **D-pad and triggers of a pad that sends them as keys**: hold a direction and move a stick. The
+      direction stays held.
+- [ ] **Quit combo** (Start, Back, LB and RB) held for more than a second ends the stream without the menu
+      showing first.
+- [ ] **Mouse mode**: turn it off while holding A. The left button is released on the host.
+- [ ] **A keyboard with a stick or a media dial** does not take a player's place, if you have one.
+
 ---
 
 ## Hardware still needed
