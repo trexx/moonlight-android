@@ -1719,9 +1719,9 @@ one core at 60 fps**.
 is integer milliseconds; the change is a rounding error within it. `getAverageDecoderLatency()`
 returns 0 unless the build is debug *and* the overlay is visible.
 
-Measure the CPU cost on the submitting thread instead. That thread is **`VideoRecv`**, not
-`VideoDec` — moonlight-common-c only creates `VideoDec` when `CAPABILITY_DIRECT_SUBMIT` is absent,
-and both target decoders have it, so `VideoDec` does not exist here at all.
+Measure the CPU cost on the submitting thread instead. That thread is **`VideoRecv`** on the Shield
+and was on the Homatics when this was measured. Since section 45 the Homatics' decoders no longer
+have `CAPABILITY_DIRECT_SUBMIT`, so there moonlight-common-c creates `VideoDec` and submits from it.
 
 ```bash
 PID=$(adb shell pidof com.limelight.debug | tr -d '\r')
@@ -1817,7 +1817,9 @@ path**. It needs a host with an AV1-capable encoder.
 assigns a default name *and renames the OS thread* on its first JNI call. It appears as an anonymous
 `Thread-N` (`Thread-46` and `Thread-14` in the two runs here). Identify it by position instead: it
 is the anonymous `Thread-N` whose TID falls between `Video - Rendere` and `VideoPing`, matching the
-creation order in `VideoStream.c`.
+creation order in `VideoStream.c`. On the Homatics there are two such threads since section 45: the
+first receives and the second, created right after it, submits. Only the second calls into Java, so
+the first keeps the name `VideoRecv`.
 
 ```bash
 PID=$(adb shell pidof com.limelight.unofficial | tr -d '\r')
@@ -3009,7 +3011,8 @@ only happened when the queue went from empty to non-empty. Bionic's `pthread_con
 nothing changes: an input event or audio packet normally arrives at an empty queue whose consumer
 is waiting, which was signalled before too. The extra calls happen during bursts (a fast mouse,
 two pads at once) and on the input packet free list, which is offered once per sent input packet
-and usually has no waiter. Video does not use these queues, because both boxes use direct submit.
+and usually has no waiter. Video did not use these queues when this was written. Since section 45 the
+Homatics queues its frames for a decoder thread, one item per frame.
 
 - [ ] **Input feel is unchanged**, with a 1000 Hz mouse and two pads at once. There is no
       instrument for input latency here; this is a feel check, and nothing is expected to change.
@@ -3072,9 +3075,8 @@ using only build flags in `moonlight-core/Android.mk` and no source patch.
 - **`enet/win32.c`** is no longer listed. It was already an empty object on Android.
 - **Kept:** `ConnectionTester.c`, because the port-flag helpers behind the connection-failure
   dialog live there, and `FakeCallbacks.c`, which `LiStartConnection()` calls. The decoder thread
-  stays because it is dead only at runtime. Both boxes use direct submit, but
-  `MediaCodecDecoderRenderer` decides that per decoder, so the thread is still reachable code.
-  Removing it would need a source patch.
+  was dead at runtime then, because both boxes used direct submit, and stayed only because removing
+  it needs a source patch. Since section 45 the Homatics uses it.
 
 **Latency.** Calls between common-c functions used to go through the PLT, because an exported
 symbol can be interposed. Now they are direct branches, and the PLT holds only libc, liblog and
@@ -3643,6 +3645,25 @@ asked for a new keyframe. Neither box's own buffer size is known, so this may ne
       exceeds if the codec honours it. `does not fit the decoder's` should appear once, followed by
       `Codec recovery attempt: 1`, and the picture should come back within a second. If the codec
       ignores the small size, the line never appears and this cannot be forced on that box.
+
+### Frames reach the Homatics' decoder from a thread of their own — the Homatics
+
+Both boxes used direct submit: the thread that reads the video socket also hands frames to the decoder.
+Another project measured this on a Box R 4K Plus, which has the same chip, with AV1 at 1440p and
+60 Mbps over Wi-Fi, 75 seconds each. With direct submit it lost 63 frames for good and the kernel
+dropped about 650 packets a minute; without, 0 or 1 frame and no packets. Their build had other patches
+as well, and the added delay was not measured. Direct submit is now off for `c2.amlogic` decoders. The
+Shield keeps it.
+
+- [ ] **Compare lost frames**, the build before this against this one, at the highest bitrate in use,
+      over Wi-Fi and Ethernet, three runs each. Take `Frame losses:` from the summary, and
+      `RcvbufErrors` from `adb shell cat /proc/net/snmp | grep Udp:` before and after each run.
+- [ ] **Compare delay.** The end-to-end and receive-to-enqueue percentiles of a debug build. A frame now
+      changes threads once more, which should cost well under a millisecond. **If the old build loses
+      nothing on this network and the new one is slower, go back:** delete the entry in
+      `DirectSubmit.TOO_SLOW_PREFIXES`.
+- [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
+- [ ] `Direct submit: false` in the summary here, `true` on the Shield.
 
 ---
 

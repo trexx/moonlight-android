@@ -69,7 +69,7 @@ broader issue set than the `lintVitalRelease` that `assembleRelease` triggers on
 
 | Path | Frequency | File |
 |---|---|---|
-| `submitDecodeUnit()` | per decode unit — ≥ once per frame, several times per IDR | `MediaCodecDecoderRenderer.java` |
+| `submitDecodeUnit()`, `startPicData()` | per decode unit — ≥ once per frame, several times per IDR | `MediaCodecDecoderRenderer.java` |
 | Output / render loop | per frame | `MediaCodecDecoderRenderer.java` |
 | `ProConController.handleRead()` | ~120 Hz per controller | `ProConController.java` |
 
@@ -165,6 +165,8 @@ Robolectric:
   `MediaCodecDecoderRenderer`, which restarts the codec.
 - `RecoveryBudget` — how many decoder recoveries are allowed before an error is fatal; split from
   `MediaCodecDecoderRenderer`, which passes the time in.
+- `DirectSubmit` — which decoders are fed from the network receive thread; split from
+  `MediaCodecHelper`, which cannot load on a JVM.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
   which needs an `InputDevice` to ask.
 

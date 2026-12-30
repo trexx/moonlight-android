@@ -526,9 +526,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             refFrameInvalidationAvc = MediaCodecHelper.decoderSupportsRefFrameInvalidationAvc(avcDecoder.getName(), prefs.height);
             avcOptimalSlicesPerFrame = MediaCodecHelper.getDecoderOptimalSlicesPerFrame(avcDecoder.getName());
 
-            if (directSubmit) {
-                LimeLog.info("Decoder "+avcDecoder.getName()+" will use direct submit");
-            }
+            LimeLog.info("Decoder "+avcDecoder.getName()+(directSubmit ?
+                    " will use direct submit" : " will be fed from its own thread"));
             if (refFrameInvalidationAvc) {
                 LimeLog.info("Decoder "+avcDecoder.getName()+" will use reference frame invalidation for AVC");
             }
@@ -1398,8 +1397,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * path, telling the scheduler our per-frame deadline so it holds clocks there instead of
      * ramping reactively.
      *
-     * Called once from the submit thread - moonlight-common-c's receive thread, which with
-     * direct submit also depacketizes, decrypts and queues into the codec - at the first IDR,
+     * Called once from the submit thread - moonlight-common-c's receive thread with direct submit,
+     * which also decrypts and depacketizes, or its decoder thread without - at the first IDR,
      * by which point the renderer thread has published its TID. It used to be created from the
      * presenting thread and cover that thread alone, with the reported window spanning only the
      * release call: a few hundred microseconds against a 16.7 ms target, so every frame told the
@@ -3451,6 +3450,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "Direct submit: "+renderer.directSubmit+DELIMITER;
         str += "Largest frame / input buffer: "+renderer.largestInputSize+" / "+
                 (renderer.largestInputSize == 0 ? 0 : renderer.smallestInputCapacity)+
                 " bytes ("+renderer.oversizedFrames+" did not fit)"+DELIMITER;

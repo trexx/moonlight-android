@@ -145,11 +145,8 @@ LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DLC_ANDROID -DHAVE_CLOCK_GETTIME=1 -DUSE_MBED
 # A new native method that omits JNIEXPORT fails at its first call with UnsatisfiedLinkError, which
 # is loud, not silent.
 #
-# What this cannot remove is code that is dead only at runtime. common-c's decoder thread (used when
-# a decoder lacks CAPABILITY_DIRECT_SUBMIT) is started from a branch of a function the stream does
-# call, and MediaCodecDecoderRenderer decides direct submit per decoder at runtime, so the thread
-# and the LiWaitForNextVideoFrame / LiCompleteVideoFrame pair it drives all stay. Removing them
-# would mean patching common-c's source, which this file avoids.
+# common-c's decoder thread stays, and is needed: the Homatics' decoders are fed from it. See
+# DirectSubmit.java.
 #
 # ndk-build does not track compiler flags, so after changing this line locally an incremental build
 # relinks the old objects and appears to do nothing. Delete app/build/intermediates/cxx first. CI

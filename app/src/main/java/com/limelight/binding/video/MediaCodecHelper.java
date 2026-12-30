@@ -43,7 +43,6 @@ public class MediaCodecHelper {
 
     private static final List<String> blacklistedDecoderPrefixes;
     private static final List<String> blacklistedAdaptivePlaybackPrefixes;
-    private static final List<String> directSubmitPrefixes;
     private static final List<String> whitelistedHevcDecoders;
     private static final List<String> refFrameInvalidationAvcPrefixes;
     private static final List<String> refFrameInvalidationHevcPrefixes;
@@ -63,23 +62,6 @@ public class MediaCodecHelper {
     // working; the newer Codec2 parts wedge mid-stream. See isKnownBrokenHevcDecoder().
     private static boolean isAmlogicHevcTrusted = false;
     private static boolean initialized = false;
-
-    static {
-        directSubmitPrefixes = new LinkedList<>();
-
-        // These decoders have low enough input buffer latency that they
-        // can be directly invoked from the receive thread
-        directSubmitPrefixes.add("omx.qcom");
-        directSubmitPrefixes.add("omx.sec");
-        directSubmitPrefixes.add("omx.exynos");
-        directSubmitPrefixes.add("omx.brcm");
-        directSubmitPrefixes.add("omx.TI");
-        directSubmitPrefixes.add("omx.arc");
-        directSubmitPrefixes.add("omx.nvidia");
-
-        // All Codec2 decoders
-        directSubmitPrefixes.add("c2.");
-    }
 
     static {
         refFrameInvalidationAvcPrefixes = new LinkedList<>();
@@ -615,11 +597,10 @@ public class MediaCodecHelper {
 
     /**
      * @return true if decode units can be submitted straight from the network receive thread,
-     *         skipping a thread hop. Only safe on decoders whose input buffer latency is low
-     *         enough that blocking the receive thread doesn't cost packet loss.
+     *         skipping a thread hop. See {@link DirectSubmit} for why that is not always better.
      */
     public static boolean decoderCanDirectSubmit(String decoderName) {
-        return isDecoderInList(directSubmitPrefixes, decoderName) && !isExynos4Device();
+        return DirectSubmit.isSafeFor(decoderName) && !isExynos4Device();
     }
 
     /**
