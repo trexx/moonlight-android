@@ -159,6 +159,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private final Handler mainThreadHandler;
     private final HandlerThread backgroundHandlerThread;
     private final Handler backgroundThreadHandler;
+    private volatile boolean gameMenuOpen;
+
     // Main thread only
     private boolean hostReady;
     private final Runnable announcement = this::announceOnlyPad;
@@ -332,7 +334,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * buttons. Our packet says so again.
      */
     private void announce(GenericControllerContext context) {
-        sendControllerInputPacket(context);
+        if (context instanceof UsbDeviceContext usbContext) {
+            // The lock for its reports, so that this one cannot go out after a newer one
+            synchronized (usbContext.menu) {
+                sendControllerInputPacket(context);
+            }
+        }
+        else {
+            sendControllerInputPacket(context);
+        }
     }
 
     /**
@@ -3065,11 +3075,80 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                                       float leftStickX, float leftStickY,
                                       float rightStickX, float rightStickY,
                                       float leftTrigger, float rightTrigger) {
-        GenericControllerContext context = usbDeviceContexts.get(controllerId);
+        UsbDeviceContext context = usbDeviceContexts.get(controllerId);
         if (context == null) {
             return;
         }
 
+        // The lock keeps a report that is under way from reaching the host after the pad at rest that
+        // the main thread sends as the menu opens. Nothing else waits for it.
+        synchronized (context.menu) {
+            // The drivers' Y axes point down, like Android's
+            PadMenu.Step step = context.menu.onReport(buttonFlags, -leftStickY,
+                    SystemClock.uptimeMillis(), prefConfig.mouseEmulation);
+            if (step == PadMenu.Step.PLAY) {
+                playUsbReport(context, buttonFlags, leftStickX, leftStickY,
+                        rightStickX, rightStickY, leftTrigger, rightTrigger);
+            }
+            else if (step == PadMenu.Step.PLAY_AND_OPEN) {
+                playUsbReport(context, buttonFlags, leftStickX, leftStickY,
+                        rightStickX, rightStickY, leftTrigger, rightTrigger);
+                mainThreadHandler.post(() -> {
+                    if (!stopped) {
+                        gestures.showGameMenu(context);
+                    }
+                });
+            }
+            else if (step != PadMenu.Step.IGNORE) {
+                sendMenuKey(step);
+            }
+        }
+    }
+
+    private void sendMenuKey(PadMenu.Step step) {
+        int keyCode = switch (step) {
+            case UP -> KeyEvent.KEYCODE_DPAD_UP;
+            case DOWN -> KeyEvent.KEYCODE_DPAD_DOWN;
+            case SELECT -> KeyEvent.KEYCODE_BUTTON_A;
+            default -> KeyEvent.KEYCODE_BUTTON_B;
+        };
+        mainThreadHandler.post(() -> gestures.pressGameMenuKey(keyCode));
+    }
+
+    /**
+     * Call on the main thread when the stream menu opens. Pads that Android drives are let go by the
+     * loss of the window's focus; see {@link #handleMotionEvent}. This does it for the others.
+     */
+    public void onGameMenuOpened() {
+        gameMenuOpen = true;
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            UsbDeviceContext context = usbDevices.valueAt(i);
+            synchronized (context.menu) {
+                context.menu.onMenuOpened();
+                if (context.assignedControllerNumber) {
+                    playUsbReport(context, 0, 0, 0, 0, 0, 0, 0);
+                }
+            }
+        }
+    }
+
+    /** Call on the main thread when the stream menu has closed. */
+    public void onGameMenuClosed() {
+        gameMenuOpen = false;
+        var usbDevices = usbDeviceContexts.snapshot();
+        for (int i = 0; i < usbDevices.size(); i++) {
+            synchronized (usbDevices.valueAt(i).menu) {
+                usbDevices.valueAt(i).menu.onMenuClosed();
+            }
+        }
+    }
+
+    /** Sends one report of a USB-driven pad to the host. */
+    private void playUsbReport(UsbDeviceContext context, int buttonFlags,
+                               float leftStickX, float leftStickY,
+                               float rightStickX, float rightStickY,
+                               float leftTrigger, float rightTrigger) {
         Vector2d leftStickVector = populateCachedVector(context, leftStickX, leftStickY);
 
         handleDeadZone(leftStickVector, context.leftStickDeadzoneRadius);
@@ -3185,6 +3264,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         UsbDeviceContext context = createUsbDeviceContextForDevice(controller);
         usbDeviceContexts.put(controller.getControllerId(), context);
+        // Only now that onGameMenuClosed() can find it. If the menu closed in between, nothing would
+        // tell this pad.
+        synchronized (context.menu) {
+            if (gameMenuOpen) {
+                context.menu.onMenuOpened();
+            }
+        }
         scheduleAnnouncement();
     }
 
@@ -3195,7 +3281,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * <p>One instance lives per physical controller for as long as it is attached. State persists
      * between events because host packets carry the complete controller state, not deltas.
      */
-    class GenericControllerContext implements GameInputDevice {
+    abstract class GenericControllerContext implements GameInputDevice {
         public int id;
         public boolean external;
 
@@ -3207,7 +3293,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         // UsbDriverService forwards straight through with no Handler hop. A single shared vector
         // let two pads interleave writes to the same x/y/magnitude fields, so one pad's deadzone
         // maths could be applied to the other's stick values. A context belongs to exactly one
-        // device, and therefore to exactly one thread.
+        // device, and therefore to one thread, but for the stream menu: it plays reports of USB
+        // pads on the main thread, under the lock that their own thread takes for each report.
         public final Vector2d stickVector = new Vector2d();
 
         public int vendorId;
@@ -3257,7 +3344,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public final Runnable mouseEmulationRunnable = new Runnable() {
             @Override
             public void run() {
-                if (!mouseEmulationActive) {
+                if (!mouseEmulationActive || stopped) {
                     return;
                 }
 
@@ -3307,9 +3394,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         /** @return the context that stands for this device now, or null if the device is gone */
-        GenericControllerContext getCurrentContext() {
-            return this;
-        }
+        abstract GenericControllerContext getCurrentContext();
 
         public void toggleMouseEmulation() {
             setMouseEmulation(!mouseEmulationActive);
@@ -3848,6 +3933,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     class UsbDeviceContext extends GenericControllerContext {
         public AbstractController device;
 
+        /** Also the lock for this pad's reports; see reportControllerState() */
+        public final PadMenu menu = new PadMenu();
+
         // The last battery the driver reported, in Moonlight's units, kept until the host knows the
         // pad. Written by reportControllerBattery and read by sendControllerArrival, both under
         // numberingLock.
@@ -3856,10 +3944,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public boolean hasBatteryReading;
 
         @Override
-        public void destroy() {
-            super.destroy();
-
-            // Nothing for now
+        GenericControllerContext getCurrentContext() {
+            return usbDeviceContexts.get(id);
         }
 
         @Override

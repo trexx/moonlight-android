@@ -258,6 +258,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     };
 
     private ControllerHandler controllerHandler;
+    // The menu that is open, or null. UI thread only.
+    private GameMenu gameMenu;
     private KeyboardTranslator keyboardTranslator;
 
     private PreferenceConfiguration prefConfig;
@@ -2585,12 +2587,41 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      */
     @Override
     public void showGameMenu(GameInputDevice device) {
+        // Two USB pads can ask at the same moment
+        if (gameMenu != null) {
+            return;
+        }
+
         // Close the latency measurement first: showing the menu stalls the decoder, and the
         // frames that queue behind it would otherwise be recorded as the worst samples of the
         // session. No-op in release.
         decoderRenderer.freezeLatencyHistograms();
 
         new GameMenu(this, conn, device);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void pressGameMenuKey(int keyCode) {
+        if (gameMenu != null) {
+            gameMenu.pressKey(keyCode);
+        }
+    }
+
+    /** Called by the menu for each level it shows, before it is on screen. */
+    void onGameMenuShown(GameMenu menu) {
+        if (gameMenu == null) {
+            controllerHandler.onGameMenuOpened();
+        }
+        gameMenu = menu;
+        showControllerBatteryLabel();
+    }
+
+    /** Called by the menu when its last level has gone. */
+    void onGameMenuClosed() {
+        gameMenu = null;
+        controllerHandler.onGameMenuClosed();
+        hideControllerBatteryLabel();
     }
 
     /**
@@ -2608,7 +2639,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * rather than a new window, and the menu's dialog is already a layer over the video for as
      * long as the label is up.
      */
-    public void showControllerBatteryLabel() {
+    private void showControllerBatteryLabel() {
         var parts = new ArrayList<String>();
         for (ControllerBatteries.Reading reading : controllerHandler.batterySnapshot()) {
             int player = reading.controllerNumber() + 1;
@@ -2634,7 +2665,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     /** Takes the battery label down. UI thread; the menu calls it when its last dialog closes. */
-    public void hideControllerBatteryLabel() {
+    private void hideControllerBatteryLabel() {
         controllerBatteryOverlay.setVisibility(View.GONE);
     }
 

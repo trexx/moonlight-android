@@ -3792,6 +3792,21 @@ stream. It is now claimed again after a second if it is still plugged in, at mos
 - [ ] A cabled pad on the GIP driver (the pad audio setting) is not covered: its native reader reports
       no failure.
 
+### The stream menu with a pad on our USB driver — both boxes
+
+Pads on the Xbox adapter, on a cable with our driver, and Switch Pro pads on USB could not open the
+stream menu, and went on playing the game while it was open. Holding Start now opens it, as for other
+pads. In the menu the D-pad or left stick moves, A chooses and B goes back.
+
+- [ ] **Hold Start for a second and let go.** The menu opens. Every submenu can be reached, used and left
+      with the pad.
+- [ ] **Choose a row with A, then leave the menu with B.** Neither press reaches the game.
+- [ ] **Hold a stick, open the menu with the TV remote.** The character stops, and moves again after the
+      menu has closed and the stick has been moved.
+- [ ] **Move a mouse over the menu first**, then use the pad. The selection comes back.
+- [ ] **Two pads**: the second one also moves in the menu, and does not play while it is open.
+- [ ] **Mouse mode** from the menu works for these pads.
+
 ---
 
 ## Hardware still needed

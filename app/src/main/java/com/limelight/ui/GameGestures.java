@@ -19,4 +19,12 @@ public interface GameGestures {
      * @param device the controller that asked for it, so its own options can be offered, or null
      */
     void showGameMenu(GameInputDevice device);
+
+    /**
+     * Passes on a key to the in-stream menu, from a pad whose keys Android does not know about. Does
+     * nothing if the menu has closed.
+     *
+     * @param keyCode D-pad up or down, or button A or B
+     */
+    void pressGameMenuKey(int keyCode);
 }

@@ -47,7 +47,7 @@ public abstract class AbstractController {
     // Current controller state, written by the subclass's parser and read by reportInput().
     // Buttons are a bitfield of ControllerPacket.*_FLAG values.
     protected int buttonFlags, supportedButtonFlags;
-    // Triggers are 0.0 to 1.0; sticks are -1.0 to 1.0 with Y positive upwards
+    // Triggers are 0.0 to 1.0; sticks are -1.0 to 1.0 with Y positive downwards, as in Android
     protected float leftTrigger, rightTrigger;
     protected float rightStickX, rightStickY;
     protected float leftStickX, leftStickY;

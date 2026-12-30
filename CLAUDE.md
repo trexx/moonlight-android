@@ -160,6 +160,8 @@ Robolectric:
   and which player numbers are taken; split from `ControllerHandler`.
 - `UsbInputRecognition`, `RetakeLimit` — which of Android's input devices keep our USB drivers off a
   pad, and how often a pad that failed is claimed again; split from `UsbDriverService`.
+- `PadMenu` — whether a USB-driven pad's report goes to the game, opens the stream menu or moves in it;
+  split from `ControllerHandler`.
 - `AxisState`, `StickMouse` — how hat and trigger axes combine with the keys that report the same
   thing, and the pointer speed of a pad used as a mouse; split from `ControllerHandler`.
 - `HostShortcutNames` — when a host's launcher shortcut has to be written again; split from
