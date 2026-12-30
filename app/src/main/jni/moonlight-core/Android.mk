@@ -168,8 +168,17 @@ LOCAL_LDLIBS := -llog -laaudio
 # ML_TRACE_* macros expand to ATrace calls, and libandroid, which is where those calls live.
 # AGP passes NDK_DEBUG=1 for debuggable variants and 0 otherwise, so a release build neither
 # compiles a marker nor takes on the library dependency. See profiling.h.
+#
+# common-c's own LC_DEBUG is deliberately not defined here, although upstream defines it for debug
+# builds. It turns on a self-test of the FEC code: for every video frame that carries parity, the
+# receive thread waits for one packet more than it needs, throws a packet away and rebuilds it. All
+# of that lands between a frame's first packet and its hand-over to the decoder, so the debug build,
+# the only one that records latency percentiles, was measuring the test along with the stream.
+#
+# Define it by hand when working on common-c itself. It also enables common-c's assertions, its
+# leak counters and a log line with the granted receive buffer size.
 ifeq ($(NDK_DEBUG),1)
-LOCAL_CFLAGS += -DLC_DEBUG -DMOONLIGHT_PROFILING
+LOCAL_CFLAGS += -DMOONLIGHT_PROFILING
 LOCAL_LDLIBS += -landroid
 endif
 

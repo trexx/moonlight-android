@@ -2518,6 +2518,12 @@ the measurement's own cost is not attributed to the change. **Do not compare a f
 table above against one measured overlay-off** — re-baseline first, and note the overlay state of
 every run from here on.
 
+**The receive-to-enqueue and end-to-end columns also include a self-test that is no longer there.**
+Debug builds defined common-c's `LC_DEBUG` until section 45, and with it the receive thread dropped
+and rebuilt a packet of every frame that carried parity, after waiting for one packet more than it
+needed. How much of the 2.8–3.3 ms that accounts for is not known. The decoder column starts after
+the hand-over, so the test is not inside it.
+
 None of these figures see the display. Decode-complete to on-screen is measured from outside the
 app with `dumpsys SurfaceFlinger --latency` in §30, which is also where the Shield's handling of the
 PTS these histograms key on is recorded.
@@ -3515,6 +3521,23 @@ against a 16.7 ms target.
 
 - [ ] `simpleperf record -p $(adb shell pidof com.limelight.unofficial)` attaches to the release
       build. Section 15.6 was waiting for this.
+
+---
+
+## 45. Fixes from comparing other Moonlight forks
+
+Three changes for gaps found by reading other forks. None has been checked on a device.
+
+### Debug builds no longer run common-c's FEC self-test — both boxes
+
+Run `./gradlew clean` before the first debug build with this change. `ndk-build` recompiles a file
+when its source changes, not when a flag in `Android.mk` does, so an existing checkout keeps linking
+the old objects, self-test included. That happened while checking this change.
+
+- [ ] **Re-record section 28's table**, overlay off, on the scene and host it used. Receive-to-enqueue
+      should drop on a stream with FEC; end-to-end should drop by the same amount.
+- [ ] `Actual receive buffer size` no longer appears in a debug build's log at stream start. It came
+      from the same switch, so its absence shows that the new build is the one running.
 
 ---
 
