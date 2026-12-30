@@ -43,7 +43,6 @@ public class MediaCodecHelper {
 
     private static final List<String> blacklistedDecoderPrefixes;
     private static final List<String> blacklistedAdaptivePlaybackPrefixes;
-    private static final List<String> directSubmitPrefixes;
     private static final List<String> whitelistedHevcDecoders;
     private static final List<String> refFrameInvalidationAvcPrefixes;
     private static final List<String> refFrameInvalidationHevcPrefixes;
@@ -63,23 +62,6 @@ public class MediaCodecHelper {
     // working; the newer Codec2 parts wedge mid-stream. See isKnownBrokenHevcDecoder().
     private static boolean isAmlogicHevcTrusted = false;
     private static boolean initialized = false;
-
-    static {
-        directSubmitPrefixes = new LinkedList<>();
-
-        // These decoders have low enough input buffer latency that they
-        // can be directly invoked from the receive thread
-        directSubmitPrefixes.add("omx.qcom");
-        directSubmitPrefixes.add("omx.sec");
-        directSubmitPrefixes.add("omx.exynos");
-        directSubmitPrefixes.add("omx.brcm");
-        directSubmitPrefixes.add("omx.TI");
-        directSubmitPrefixes.add("omx.arc");
-        directSubmitPrefixes.add("omx.nvidia");
-
-        // All Codec2 decoders
-        directSubmitPrefixes.add("c2.");
-    }
 
     static {
         refFrameInvalidationAvcPrefixes = new LinkedList<>();
@@ -437,6 +419,11 @@ public class MediaCodecHelper {
      * Captured on the Homatics Box R 4K Plus (S905X4, Android 14): 3,442 consecutive discarded
      * frames over 57 seconds, with audio and input still running.
      *
+     * <p>That was before anything asked the host for an IDR frame when the output stops, which
+     * {@link DecoderStallDetector} now does. Another project found that one clears the same failure
+     * on an S905X5M. Whether it does on this box is not known, so the refusal stays; HARDWARE_TESTING.md
+     * section 45 has the experiment.
+     *
      * <p>Reported across the S905X4/S905X5M boxes in moonlight-stream/moonlight-android#1504,
      * where the same hardware worked under the old OMX decoders on Android 11 and broke when the
      * vendor moved to Codec2. Disabling the low latency options makes it survive longer at roughly
@@ -610,11 +597,10 @@ public class MediaCodecHelper {
 
     /**
      * @return true if decode units can be submitted straight from the network receive thread,
-     *         skipping a thread hop. Only safe on decoders whose input buffer latency is low
-     *         enough that blocking the receive thread doesn't cost packet loss.
+     *         skipping a thread hop. See {@link DirectSubmit} for why that is not always better.
      */
     public static boolean decoderCanDirectSubmit(String decoderName) {
-        return isDecoderInList(directSubmitPrefixes, decoderName) && !isExynos4Device();
+        return DirectSubmit.isSafeFor(decoderName) && !isExynos4Device();
     }
 
     /**

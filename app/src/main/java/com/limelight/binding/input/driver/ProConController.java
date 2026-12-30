@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
+import android.os.Process;
 import android.os.SystemClock;
 
 import com.limelight.LimeLog;
@@ -14,6 +15,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Driver for the Nintendo Switch Pro Controller over USB.
@@ -62,7 +64,7 @@ public class ProConController extends AbstractController {
     private final UsbDeviceConnection connection;
     private UsbEndpoint inEndpt, outEndpt;
     private Thread inputThread;
-    private boolean stopped = false;
+    private final AtomicBoolean stopped = new AtomicBoolean();
     // Rolling 4-bit sequence number the controller expects on every outgoing report
     private byte sendPacketCount = 0;
     private final StickCalibration stickCalibration = new StickCalibration();
@@ -96,6 +98,11 @@ public class ProConController extends AbstractController {
      */
     private Thread createInputThread() {
         return new Thread(() -> {
+            // This thread carries every report from the pad to the host, and it ran at the default
+            // nice value. DISPLAY (-4) puts it ahead of background work while staying below the
+            // renderer thread's URGENT_DISPLAY (-8): a late frame costs more than a late report.
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+
             // The controller isn't ready to answer commands the instant it enumerates.
             try {
                 Thread.sleep(1000);
@@ -132,7 +139,7 @@ public class ProConController extends AbstractController {
             // roughly 120 Hz and the thread it runs on obviously does not change.
             final Thread readThread = Thread.currentThread();
 
-            while (!readThread.isInterrupted() && !stopped) {
+            while (!readThread.isInterrupted() && !stopped.get()) {
                 int res;
                 do {
                     long lastMillis = SystemClock.uptimeMillis();
@@ -148,9 +155,9 @@ public class ProConController extends AbstractController {
                         ProConController.this.stop();
                         break;
                     }
-                } while (res == -1 && !readThread.isInterrupted() && !stopped);
+                } while (res == -1 && !readThread.isInterrupted() && !stopped.get());
 
-                if (res == -1 || stopped) {
+                if (res == -1 || stopped.get()) {
                     break;
                 }
 
@@ -199,7 +206,7 @@ public class ProConController extends AbstractController {
                     return true;
                 }
                 retries += 1;
-            } while (retries < 20 && res > 0 && !Thread.currentThread().isInterrupted() && !stopped);
+            } while (retries < 20 && res > 0 && !Thread.currentThread().isInterrupted() && !stopped.get());
         }
 
         return false;
@@ -242,7 +249,7 @@ public class ProConController extends AbstractController {
                 } else {
                     return true;
                 }
-            } while (retries < 20 && res > 0 && !Thread.currentThread().isInterrupted() && !stopped);
+            } while (retries < 20 && res > 0 && !Thread.currentThread().isInterrupted() && !stopped.get());
 
             LimeLog.warning("ProCon: Failed to get subcmd reply (attempt " + (i + 1) + "): " +
                     res + " bytes received, " +
@@ -250,7 +257,7 @@ public class ProConController extends AbstractController {
 
             // Give up early rather than burning the remaining attempts on a controller that is
             // going away; otherwise fall through and resend.
-            if (Thread.currentThread().isInterrupted() || stopped) {
+            if (Thread.currentThread().isInterrupted() || stopped.get()) {
                 break;
             }
         }
@@ -312,6 +319,18 @@ public class ProConController extends AbstractController {
      */
     @Override
     public boolean start() {
+        if (!claim()) {
+            releaseInterfaces(device, connection);
+            return false;
+        }
+
+        inputThread = createInputThread();
+        inputThread.start();
+
+        return true;
+    }
+
+    private boolean claim() {
         for (int i = 0; i < device.getInterfaceCount(); i++) {
             UsbInterface iface = device.getInterface(i);
             if (!connection.claimInterface(iface, true)) {
@@ -335,20 +354,15 @@ public class ProConController extends AbstractController {
             return false;
         }
 
-        inputThread = createInputThread();
-        inputThread.start();
-
         return true;
     }
 
     /** {@inheritDoc} */
     @Override
     public void stop() {
-        if (stopped) {
+        if (stopped.getAndSet(true)) {
             return;
         }
-
-        stopped = true;
 
         // Cancel any rumble effects
         rumble((short) 0, (short) 0);
@@ -358,11 +372,7 @@ public class ProConController extends AbstractController {
             inputThread = null;
         }
 
-        // Release the interfaces we claimed, otherwise Android's own driver
-        // cannot take the device back over when it is reattached.
-        for (int i = 0; i < device.getInterfaceCount(); i++) {
-            connection.releaseInterface(device.getInterface(i));
-        }
+        releaseInterfaces(device, connection);
 
         connection.close();
         notifyDeviceRemoved();

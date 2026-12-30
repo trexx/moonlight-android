@@ -17,7 +17,9 @@ import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.driver.GipController;
 import com.limelight.binding.input.driver.XboxWiredGipController;
 import com.limelight.binding.input.touch.TouchContext;
+import com.limelight.binding.video.DisplayModeLimit;
 import com.limelight.binding.video.CrashListener;
+import com.limelight.binding.video.HdrMetadataMemory;
 import com.limelight.binding.video.FramePacingSelector;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
@@ -36,6 +38,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.SoftKeyboardFocus;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HdrSupport;
@@ -137,6 +140,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private static final int THREE_FINGER_TAP_THRESHOLD = 300;
 
+    // Every input class handled here; see onAttachedToWindow()
+    private static final int UNBUFFERED_INPUT_SOURCES =
+            InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
+            InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
+            InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
+            InputDevice.SOURCE_CLASS_POSITION | // Touchpads
+            InputDevice.SOURCE_CLASS_TRACKBALL; // Mice (pointer capture)
+
     // Soft-keyboard input, planned by TextKeyPlanner and drained on a timer. One queue for
     // keystrokes, fallback text and deletions alike, because they have to reach the host in the
     // order the IME produced them - a deletion that overtook the text it was deleting would
@@ -196,6 +207,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // dropped once per dismissal rather than on every insets change.
     private boolean imeWasVisible;
 
+    private final SoftKeyboardFocus softKeyboardFocus = new SoftKeyboardFocus();
+
+    private final Runnable softKeyboardStep = () -> {
+        switch (softKeyboardFocus.next()) {
+            case SHOW -> {
+                WindowInsetsController controller = getWindow().getInsetsController();
+                if (controller != null) {
+                    controller.show(WindowInsets.Type.ime());
+                }
+                scheduleSoftKeyboardStep(SoftKeyboardFocus.RETRY_MS);
+            }
+            case LEAVE -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            case NOTHING -> {}
+        }
+    };
+
     // Whether a drain is already pacing itself through the queue. Enqueuing must not restart it,
     // or a commit arriving mid-keystroke would collapse the dwell above to nothing.
     private boolean imeDrainScheduled;
@@ -232,6 +259,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     };
 
     private ControllerHandler controllerHandler;
+    // The menu that is open, or null. UI thread only.
+    private GameMenu gameMenu;
     private KeyboardTranslator keyboardTranslator;
 
     private PreferenceConfiguration prefConfig;
@@ -245,6 +274,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean surfaceCreated = false;
     private boolean attemptedConnection = false;
     private String pcName;
+    private String pcUuid;
     private String appName;
     private NvApp app;
     private float desiredRefreshRate;
@@ -268,6 +298,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
+    // Set once in onCreate(). After that only the thread that delivers HDR announcements uses it.
+    private HdrMetadataMemory hdrMetadataMemory;
+    // Keyed by the host's UUID
+    private static final String HDR_METADATA_PREFS = "HdrMetadata";
+    // UI thread only; see endStreamIfDecoderGaveUp()
+    private boolean decoderGaveUp;
 
     private WifiManager.WifiLock highPerfWifiLock;
     private WifiManager.WifiLock lowLatencyWifiLock;
@@ -337,7 +373,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // This replaces SYSTEM_UI_FLAG_LAYOUT_STABLE|LAYOUT_HIDE_NAVIGATION|LAYOUT_FULLSCREEN.
         UiHelper.layOutUnderSystemBars(getWindow());
 
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+        // FLAG_ALT_FOCUSABLE_IM keeps stick events from going through the soft keyboard's process
+        // on their way here; see SoftKeyboardFocus. toggleKeyboard() clears it.
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN |
+                WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
 
         // Re-hide the system bars whenever they reappear. This replaces the deprecated
         // setOnSystemUiVisibilityChangeListener; BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -375,6 +414,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     imeTextModel.reset();
                 }
                 imeWasVisible = imeVisible;
+                if (softKeyboardFocus.onVisibility(imeVisible)) {
+                    scheduleSoftKeyboardStep(SoftKeyboardFocus.CLOSE_MS);
+                }
 
                 refreshImePreview();
             }
@@ -424,24 +466,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         View backgroundTouchView = findViewById(R.id.backgroundTouchView);
         backgroundTouchView.setOnTouchListener(this);
 
-        // Request unbuffered input event dispatching for all input classes we handle here.
-        // Without this, input events are buffered to be delivered in lock-step with VBlank,
-        // artificially increasing input latency while streaming.
-        streamView.requestUnbufferedDispatch(
-                InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
-                InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
-                InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
-                InputDevice.SOURCE_CLASS_POSITION | // Touchpads
-                InputDevice.SOURCE_CLASS_TRACKBALL // Mice (pointer capture)
-        );
-        backgroundTouchView.requestUnbufferedDispatch(
-                InputDevice.SOURCE_CLASS_BUTTON | // Keyboards
-                InputDevice.SOURCE_CLASS_JOYSTICK | // Gamepads
-                InputDevice.SOURCE_CLASS_POINTER | // Touchscreens and mice (w/o pointer capture)
-                InputDevice.SOURCE_CLASS_POSITION | // Touchpads
-                InputDevice.SOURCE_CLASS_TRACKBALL // Mice (pointer capture)
-        );
-
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
@@ -459,6 +483,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         appName = Game.this.getIntent().getStringExtra(EXTRA_APP_NAME);
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
+        pcUuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
@@ -523,6 +548,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         tombstonePrefs.edit().putInt("CrashCount", tombstonePrefs.getInt("CrashCount", 0) + 1).commit();
                         reportedCrash = true;
                     }
+
+                    @Override
+                    public void notifyDecoderGaveUp() {
+                        runOnUiThread(() -> {
+                            decoderGaveUp = true;
+                            endStreamIfDecoderGaveUp();
+                        });
+                    }
                 },
                 tombstonePrefs.getInt("CrashCount", 0),
                 willStreamHdr,
@@ -558,6 +591,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (willStreamHdr && decoderRenderer.isAv1Main10Supported()) {
                 supportedVideoFormats |= MoonBridge.VIDEO_FORMAT_AV1_MAIN10;
             }
+        }
+
+        if (willStreamHdr && pcUuid != null) {
+            hdrMetadataMemory = new HdrMetadataMemory(
+                    getSharedPreferences(HDR_METADATA_PREFS, 0).getString(pcUuid, null));
+            decoderRenderer.setExpectedHdrMetadata(hdrMetadataMemory.expected());
         }
 
         int gamepadMask = ControllerHandler.getAttachedControllerMask(this);
@@ -668,6 +707,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Asks for input events as they happen. Without this, moves of a stick, trigger or mouse are
+     * held back and delivered in lock-step with VBlank, which adds up to one display frame of
+     * latency. Buttons are never held back.
+     *
+     * <p>Not in {@code onCreate()}, where these calls used to be. A view passes the request up to
+     * the window through its parents, and before the window is attached there is nothing at the top
+     * to receive it. Android 14 picks up what was asked for earlier when the window attaches, but
+     * Android 11 does not, so on the Shield the request was lost. Asking in both places would not
+     * help: a view ignores a request it has already made.
+     *
+     * <p>Once is enough. The window follows the view that has focus, and Android passes its request
+     * up again whenever the focus moves back to it. Check it with
+     * {@code dumpsys activity top | grep mUnbufferedInputSource}; see HARDWARE_TESTING.md section 45.
+     */
+    @Override
+    public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+
+        streamView.requestUnbufferedDispatch(UNBUFFERED_INPUT_SOURCES);
+        // The background view is never focused, so only its pointer events are affected
+        findViewById(R.id.backgroundTouchView).requestUnbufferedDispatch(UNBUFFERED_INPUT_SOURCES);
+    }
+
     /** {@inheritDoc} Re-establishes pointer capture and the system UI state on regaining focus. */
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
@@ -763,6 +828,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("Current display mode: "+bestMode.getPhysicalWidth()+"x"+
                 bestMode.getPhysicalHeight()+"x"+bestMode.getRefreshRate());
 
+        int widestMode = DisplayModeLimit.widest(prefConfig.width, bestMode.getPhysicalWidth());
+
         for (Display.Mode candidate : display.getSupportedModes()) {
             boolean refreshRateReduced = candidate.getRefreshRate() < bestMode.getRefreshRate();
             boolean resolutionReduced = candidate.getPhysicalWidth() < bestMode.getPhysicalWidth() ||
@@ -773,8 +840,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             LimeLog.info("Examining display mode: "+candidate.getPhysicalWidth()+"x"+
                     candidate.getPhysicalHeight()+"x"+candidate.getRefreshRate());
 
-            if (candidate.getPhysicalWidth() > 4096 && prefConfig.width <= 4096) {
-                // Avoid resolutions options above 4K to be safe
+            if (candidate.getPhysicalWidth() > widestMode) {
                 continue;
             }
 
@@ -983,6 +1049,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Ungrab input to prevent further input device notifications
             setInputGrabState(false);
+
+            // A start that is still under way ends now. onStop() comes only when the next screen is
+            // up, and until then it could go on to launch or quit something on the host.
+            if (connecting) {
+                stopConnection();
+            }
 
             // Withdraw the display mode request now rather than when the window goes. Android
             // ignores it while the window animates out but honours it again from then until the
@@ -1234,12 +1306,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (event.isMetaPressed()) {
             modifier |= KeyboardPacket.MODIFIER_META;
         }
-        if (event.getKeyCode() == KeyEvent.KEYCODE_PLUS) {
-            // The host protocol only has the single US =/+ virtual key, which we send for both
-            // KEYCODE_EQUALS and KEYCODE_PLUS. Android's KEYCODE_PLUS is semantic rather than
-            // positional, so it arrives without a Shift modifier and would otherwise type '='.
-            modifier |= KeyboardPacket.MODIFIER_SHIFT;
-        }
+        modifier |= KeyboardTranslator.getImpliedModifiers(event.getKeyCode());
         return modifier;
     }
 
@@ -1487,7 +1554,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // UTF-8 events don't auto-repeat on the host side.
                 int unicodeChar = event.getUnicodeChar();
                 if ((unicodeChar & KeyCharacterMap.COMBINING_ACCENT) == 0 && (unicodeChar & KeyCharacterMap.COMBINING_ACCENT_MASK) != 0) {
-                    conn.sendUtf8Text(""+(char)unicodeChar);
+                    conn.sendUtf8Text(new String(Character.toChars(unicodeChar)));
                     return true;
                 }
 
@@ -1510,7 +1577,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_DOWN, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId(), event.getScanCode()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;
@@ -1586,7 +1653,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             conn.sendKeyboardInput(translated, KeyboardPacket.KEY_UP, getModifierState(event),
-                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
+                    keyboardTranslator.hasNormalizedMapping(event.getKeyCode(), event.getDeviceId(), event.getScanCode()) ? 0 : MoonBridge.SS_KBE_FLAG_NON_NORMALIZED);
         }
 
         return true;
@@ -1646,17 +1713,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // depending on the focus state of the moment, and it flips blind - so it could desync from
         // the keyboard actually on screen. imeWasVisible is the insets listener's own answer, so
         // this asks for the state it wants rather than for a flip.
-        WindowInsetsController controller = getWindow().getInsetsController();
-        if (controller == null) {
-            return;
-        }
-
         if (imeWasVisible) {
-            controller.hide(WindowInsets.Type.ime());
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.hide(WindowInsets.Type.ime());
+            }
         }
         else {
-            controller.show(WindowInsets.Type.ime());
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+            softKeyboardFocus.open();
+            scheduleSoftKeyboardStep(SoftKeyboardFocus.JOIN_MS);
         }
+    }
+
+    /** Replaces any step that is still due. */
+    private void scheduleSoftKeyboardStep(long delayMs) {
+        View decorView = getWindow().getDecorView();
+        decorView.removeCallbacks(softKeyboardStep);
+        decorView.postDelayed(softKeyboardStep, delayMs);
     }
 
     /**
@@ -2049,7 +2123,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     /**
      * Tears the stream down in dependency order: stop feeding input, stop the decoder's
-     * presentation threads, then close the connection.
+     * presentation threads, then close the connection. Ends the attempt if it is not up yet.
      */
     private void stopConnection() {
         if (connecting || connected) {
@@ -2098,6 +2172,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * an error code and show nothing, which left the launch stuck on the retry message once
      * NvConnection ran out of attempts, and would have done the same for a native stage that
      * failed with code 0. Retrying is now NvConnection's call, made before this is reached.
+     *
+     * <p>The exception is a connection that we stopped ourselves, which can fail as a result.
      */
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
@@ -2106,6 +2182,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 spinner.dismiss();
                 spinner = null;
             }
+
+            if (!connecting) {
+                return;
+            }
+
+            // The connection has ended by itself. This is for everything around it.
+            stopConnection();
 
             if (!displayedFailureDialog) {
                 displayedFailureDialog = true;
@@ -2143,14 +2226,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         final int portFlags = MoonBridge.getPortFlagsFromTerminationErrorCode(errorCode);
 
         runOnUiThread(() -> {
-            // Let the display go to sleep now
-            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-
-            // Stop processing controller input
-            controllerHandler.stop();
-
-            // Ungrab input
-            setInputGrabState(false);
+            releaseDisplayAndInput();
 
             if (!displayedFailureDialog) {
                 displayedFailureDialog = true;
@@ -2199,6 +2275,44 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
+    /** Undoes what {@link #connectionStarted} took for the stream. Runs on the UI thread. */
+    private void releaseDisplayAndInput() {
+        // Let the display go to sleep now
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        // Stop processing controller input
+        controllerHandler.stop();
+
+        // Ungrab input
+        setInputGrabState(false);
+    }
+
+    /**
+     * Ends the stream with an explanation if the decoder has given up while it was running. Without
+     * this the connection stays up and the last picture stays on screen until the user quits.
+     *
+     * <p>Leaving the stream takes the surface away, and the decoder cannot tell that from a fault.
+     * By the time this runs, {@link #surfaceDestroyed} has then ended the stream already and
+     * {@code connected} is false, so no dialog appears. It is also false if the decoder gave up
+     * before the stream was up, which is why {@link #connectionStarted} calls this too.
+     *
+     * <p>Runs on the UI thread.
+     */
+    private void endStreamIfDecoderGaveUp() {
+        if (!decoderGaveUp || !connected || displayedFailureDialog) {
+            return;
+        }
+
+        displayedFailureDialog = true;
+        LimeLog.severe("Ending the stream because the decoder gave up");
+
+        releaseDisplayAndInput();
+        stopConnection();
+
+        Dialog.displayDialog(this, getResources().getString(R.string.conn_terminated_title),
+                getResources().getString(R.string.decoder_gave_up_error), true);
+    }
+
     /** {@inheritDoc} Shows or clears the poor-connection warning overlay. */
     @Override
     public void connectionStatusUpdate(final int connectionStatus) {
@@ -2234,14 +2348,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 spinner = null;
             }
 
+            // The user has left in the meantime, and stopConnection() has seen to the rest
+            if (!connecting) {
+                return;
+            }
+
             connected = true;
             connecting = false;
+            controllerHandler.onConnectionStarted();
 
             // Grab input (and so hide the mouse cursor) after a short delay. Grabbing before the
             // spinner is dismissed is undone when it goes, and even now can be too early to
-            // capture the pointer, so give the dismissal half a second to finish first.
+            // capture the pointer, so give the dismissal half a second to finish first. The stream
+            // can have ended by then, and grabbing again would undo the release that came with it.
             Handler h = new Handler(Looper.getMainLooper());
-            h.postDelayed(() -> setInputGrabState(true), 500);
+            h.postDelayed(() -> {
+                if (connected) {
+                    setInputGrabState(true);
+                }
+            }, 500);
 
             // Keep the display on
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2250,13 +2375,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             UiHelper.notifyStreamConnected(Game.this);
 
             hideSystemUi(1000);
+
+            endStreamIfDecoderGaveUp();
         });
 
         // Report this shortcut being used. ShortcutHelper does the IPC on its own background-
         // priority thread, so this costs the connection callback nothing.
         ComputerDetails computer = new ComputerDetails();
         computer.name = pcName;
-        computer.uuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
+        computer.uuid = pcUuid;
         ShortcutHelper shortcutHelper = new ShortcutHelper(this);
         shortcutHelper.reportComputerShortcutUsed(computer);
         if (appName != null) {
@@ -2306,6 +2433,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
+
+        // Null for a stream that cannot be HDR. A null value removes the entry.
+        if (hdrMetadataMemory != null && hdrMetadataMemory.onAnnouncement(enabled, hdrMetadata)) {
+            getSharedPreferences(HDR_METADATA_PREFS, 0).edit()
+                    .putString(pcUuid, hdrMetadataMemory.toStore()).apply();
+        }
     }
 
     /** {@inheritDoc} Starts or stops motion reporting for one controller. */
@@ -2334,6 +2467,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (!attemptedConnection) {
             attemptedConnection = true;
+            connecting = true;
 
             // Update GameManager state to indicate we're "loading" while connecting
             UiHelper.notifyStreamConnecting(Game.this);
@@ -2410,9 +2544,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 
-            if (connected) {
-                stopConnection();
-            }
+            // The connection may not be up yet, and would find no surface when it is
+            stopConnection();
         }
     }
 
@@ -2476,12 +2609,41 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      */
     @Override
     public void showGameMenu(GameInputDevice device) {
+        // Two USB pads can ask at the same moment
+        if (gameMenu != null) {
+            return;
+        }
+
         // Close the latency measurement first: showing the menu stalls the decoder, and the
         // frames that queue behind it would otherwise be recorded as the worst samples of the
         // session. No-op in release.
         decoderRenderer.freezeLatencyHistograms();
 
         new GameMenu(this, conn, device);
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public void pressGameMenuKey(int keyCode) {
+        if (gameMenu != null) {
+            gameMenu.pressKey(keyCode);
+        }
+    }
+
+    /** Called by the menu for each level it shows, before it is on screen. */
+    void onGameMenuShown(GameMenu menu) {
+        if (gameMenu == null) {
+            controllerHandler.onGameMenuOpened();
+        }
+        gameMenu = menu;
+        showControllerBatteryLabel();
+    }
+
+    /** Called by the menu when its last level has gone. */
+    void onGameMenuClosed() {
+        gameMenu = null;
+        controllerHandler.onGameMenuClosed();
+        hideControllerBatteryLabel();
     }
 
     /**
@@ -2499,7 +2661,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
      * rather than a new window, and the menu's dialog is already a layer over the video for as
      * long as the label is up.
      */
-    public void showControllerBatteryLabel() {
+    private void showControllerBatteryLabel() {
         var parts = new ArrayList<String>();
         for (ControllerBatteries.Reading reading : controllerHandler.batterySnapshot()) {
             int player = reading.controllerNumber() + 1;
@@ -2525,7 +2687,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     /** Takes the battery label down. UI thread; the menu calls it when its last dialog closes. */
-    public void hideControllerBatteryLabel() {
+    private void hideControllerBatteryLabel() {
         controllerBatteryOverlay.setVisibility(View.GONE);
     }
 

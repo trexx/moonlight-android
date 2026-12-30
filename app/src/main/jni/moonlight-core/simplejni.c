@@ -107,10 +107,16 @@ Java_com_limelight_nvstream_jni_MoonBridge_sendMouseHighResHScroll(JNIEnv *env, 
 }
 
 JNIEXPORT void JNICALL
-Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jstring text) {
-    const char* utf8Text = (*env)->GetStringUTFChars(env, text, NULL);
-    LiSendUtf8TextEvent(utf8Text, strlen(utf8Text));
-    (*env)->ReleaseStringUTFChars(env, text, utf8Text);
+Java_com_limelight_nvstream_jni_MoonBridge_sendUtf8Text(JNIEnv *env, jclass clazz, jbyteArray text) {
+    // Bytes rather than a jstring: GetStringUTFChars() gives Java's own variant of UTF-8, which
+    // writes emoji as two halves of three bytes each, and the host cannot decode those.
+    jbyte* utf8Text = (*env)->GetByteArrayElements(env, text, NULL);
+    if (utf8Text == NULL) {
+        return;
+    }
+
+    LiSendUtf8TextEvent((const char*)utf8Text, (*env)->GetArrayLength(env, text));
+    (*env)->ReleaseByteArrayElements(env, text, utf8Text, JNI_ABORT);
 }
 
 JNIEXPORT void JNICALL
@@ -207,6 +213,11 @@ Java_com_limelight_nvstream_jni_MoonBridge_stringifyPortFlags(JNIEnv *env, jclas
 
     (*env)->ReleaseStringUTFChars(env, separator, separatorStr);
     return (*env)->NewStringUTF(env, outputBuffer);
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_limelight_nvstream_jni_MoonBridge_getMicroseconds(JNIEnv *env, jclass clazz) {
+    return (jlong)LiGetMicroseconds();
 }
 
 JNIEXPORT jlong JNICALL

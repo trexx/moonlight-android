@@ -331,11 +331,13 @@ for the whole session — full deflection never quite reaches 1.0.
 
 ## 3. Low latency audio output (AAudio)
 
-Off by default. The first item is what makes this safe to ship; the rest only matter once
-it is switched on.
+The setting is off by default, but since section 44 a box that denies AudioTrack the fast path
+gets AAudio without it. On the Homatics, "setting on" below therefore describes the default, and
+turning the setting off no longer avoids AAudio there.
 
-- [X] **Setting off: audio behaviour is byte-for-byte unchanged.** No new logging, no
-      change in latency, no change in device selection.
+- [X] **Setting off, on a box that grants AudioTrack the fast path: audio behaviour is
+      unchanged.** No change in latency, no change in device selection. *(Ticked before section
+      44, when it held for every box. Section 44 has the check that repeats it on the Shield.)*
 - [x] Setting on, **stereo**: audio plays, and stays in sync across a long session — 30+
       minutes — with no dropouts, crackle or drift. *(Verified on the Homatics Box R 4K.)*
 - [ ] Setting on, **5.1 or 7.1**: **every speaker produces sound.** Use Windows'
@@ -348,8 +350,8 @@ it is switched on.
       condition is `Recovered AAudio stream after device disconnect` in logcat, with a sane
       frame buffer size on the line. **This is the check that matters most**, because if native
       recovery fails there is now no second line of defence: the session stays silent until the
-      user turns the setting off. That is deliberate, but it makes this path the one that has
-      to work.
+      next stream, and on the Homatics turning the setting off does not avoid it. That is
+      deliberate, but it makes this path the one that has to work.
 - [ ] Setting on, **leave a stream and start another, ten times**, on the Shield with a display
       mode switch in play. Leaving switches the mode back, which disconnects the audio output just
       as the session is torn down. On 2026-12-29 that crashed the app once in five exits
@@ -387,16 +389,16 @@ it is switched on.
 > and an order of magnitude more discarded audio for it. Keep the feature for the Homatics, not
 > for that box.
 >
-> **The consequence, recorded rather than acted on:** `DEFAULT_ENABLE_AAUDIO` is false, so the
-> Homatics currently ships with roughly 170 ms of audio latency by default, fixable only by a
-> setting most users will never find. Both paths report their granted mode, so detecting the
-> downgrade and switching automatically is possible rather than hypothetical. Not implemented —
-> changing the default would make the Shield slightly worse, and picking per device needs more
-> hardware time than has gone into it.
+> **The consequence:** with `DEFAULT_ENABLE_AAUDIO` false, the Homatics shipped with roughly
+> 170 ms of audio latency by default, fixable only by a setting most users will never find.
+> `LowLatencyAudioRenderer` now reads back the mode AudioTrack was granted and switches to AAudio
+> when it is not the fast path. The default itself stays false, because AAudio is slightly worse
+> on the Shield. Not yet confirmed on either box; section 44 has the checks.
 >
-> Source: commit `810858bf` on `feature/audio-observability`, which also carries the readback
-> instrumentation the measurement depends on. That instrumentation is **not** on main, so
-> reproducing these numbers here means building that branch.
+> Source: commit `810858bf` on `feature/audio-observability`, which also carries the output
+> latency instrumentation the measurement depends on. That instrumentation is **not** on main, so
+> reproducing these numbers here means building that branch. Main logs only the granted buffer
+> size and performance mode, on the `Audio track configuration` line.
 
 ---
 
@@ -535,7 +537,8 @@ the shutdown path returns before the timing checks.
 - [ ] **A real hang is now reported while streaming.** Harder to provoke deliberately; if a
       decoder ever wedges mid-stream, the stream should end with a `DecoderHungException`
       after ~5 s rather than sitting on a frozen picture indefinitely. **This is a behaviour
-      change** — streams that previously froze forever now terminate with an error.
+      change** — streams that previously froze forever now terminate with an error. This covers a
+      decoder that stops *taking* frames. One that takes them and returns none is section 45's.
 - [ ] Ordinary stream exit is unaffected, and no `Dequeue input buffer ran long` lines appear
       during normal teardown.
 
@@ -1635,6 +1638,12 @@ metadata change and resets the attempt counter, so it never exhausts its retries
 Windows host with **Win+Alt+B** (or Settings → System → Display → Use HDR) ~20 times during a
 stream.
 
+The argument covers our own recovery and nothing else. A codec that fails by itself can release its
+buffers without waiting for the barrier, and `fetchNextInputBuffer()` used to hand out the buffer it
+had fetched a frame earlier without looking. Since section 45 it checks for a pending recovery first,
+which leaves only the time native spends copying one frame. A failure there is not a
+`NullPointerException` but a native crash with `BridgeDrSubmitDecodeUnit` or `memcpy` on the stack.
+
 Preconditions, all of which silently produce zero recoveries if missed — check the log line, not
 the intent: HDR must be enabled in Moonlight's stream settings, the host display must be
 HDR-capable, and the client must have negotiated an HDR-capable codec (HEVC Main10 or AV1, not
@@ -1710,9 +1719,9 @@ one core at 60 fps**.
 is integer milliseconds; the change is a rounding error within it. `getAverageDecoderLatency()`
 returns 0 unless the build is debug *and* the overlay is visible.
 
-Measure the CPU cost on the submitting thread instead. That thread is **`VideoRecv`**, not
-`VideoDec` — moonlight-common-c only creates `VideoDec` when `CAPABILITY_DIRECT_SUBMIT` is absent,
-and both target decoders have it, so `VideoDec` does not exist here at all.
+Measure the CPU cost on the submitting thread instead. That thread is **`VideoRecv`** on the Shield
+and was on the Homatics when this was measured. Since section 45 the Homatics' decoders no longer
+have `CAPABILITY_DIRECT_SUBMIT`, so there moonlight-common-c creates `VideoDec` and submits from it.
 
 ```bash
 PID=$(adb shell pidof com.limelight.debug | tr -d '\r')
@@ -1723,9 +1732,10 @@ adb shell "cat /proc/$PID/task/<TID>/schedstat"   # field 1 = sum_exec_runtime, 
 - [ ] `simpleperf` shows the `SetByteArrayRegion` frame beneath `BridgeDrSubmitDecodeUnit` present
       in a `HEAD~1` profile and **absent** at `HEAD`. A frame disappearing is unambiguous in a way a
       sub-percent timing delta is not; this is the primary evidence.
-      *Blocked. Release builds are not `profileable`, so simpleperf refuses them, and debug builds
-      are useless for this because ART forces CheckJNI on for any debuggable app — see below.
-      Needs `<profileable android:shell="true"/>` in the manifest and a rebuild of both sides.*
+      *Not run yet. Release builds were not `profileable` when this was written, so simpleperf
+      refused them, and debug builds are useless for this because ART forces CheckJNI on for any
+      debuggable app — see below. The manifest now declares `<profileable android:shell="true"/>`;
+      the `HEAD~1` side still needs a rebuild with that line added.*
 - [x] Paired `schedstat` runs (5 per build, alternating, fixed 300 s, fixed scene, overlay state
       identical) report a mean and a spread. **If the spread swallows the difference, say exactly
       that** — per CLAUDE.md, a metric that can be wrong is worse than no metric.
@@ -1807,7 +1817,9 @@ path**. It needs a host with an AV1-capable encoder.
 assigns a default name *and renames the OS thread* on its first JNI call. It appears as an anonymous
 `Thread-N` (`Thread-46` and `Thread-14` in the two runs here). Identify it by position instead: it
 is the anonymous `Thread-N` whose TID falls between `Video - Rendere` and `VideoPing`, matching the
-creation order in `VideoStream.c`.
+creation order in `VideoStream.c`. On the Homatics there are two such threads since section 45: the
+first receives and the second, created right after it, submits. Only the second calls into Java, so
+the first keeps the name `VideoRecv`.
 
 ```bash
 PID=$(adb shell pidof com.limelight.unofficial | tr -d '\r')
@@ -1816,7 +1828,8 @@ adb shell "for t in /proc/$PID/task/*; do printf '%s %s %s\n' \$(basename \$t) \
 ```
 
 `schedstat` field 1 is `sum_exec_runtime` in ns and is readable from a plain `adb shell` even for a
-non-debuggable release build, which is what makes this the only performance method available here.
+non-debuggable release build, which made it the only performance method available here before the
+manifest declared `profileable`.
 
 ### 15.7 Known gaps
 
@@ -2514,6 +2527,12 @@ the measurement's own cost is not attributed to the change. **Do not compare a f
 table above against one measured overlay-off** — re-baseline first, and note the overlay state of
 every run from here on.
 
+**The receive-to-enqueue and end-to-end columns also include a self-test that is no longer there.**
+Debug builds defined common-c's `LC_DEBUG` until section 45, and with it the receive thread dropped
+and rebuilt a packet of every frame that carried parity, after waiting for one packet more than it
+needed. How much of the 2.8–3.3 ms that accounts for is not known. The decoder column starts after
+the hand-over, so the test is not inside it.
+
 None of these figures see the display. Decode-complete to on-screen is measured from outside the
 app with `dumpsys SurfaceFlinger --latency` in §30, which is also where the Shield's handling of the
 PTS these histograms key on is recorded.
@@ -2541,9 +2560,8 @@ consequences:
 
 - Do not read the loss counter as a network health signal on this box without checking the
   timestamp first. A loss at t+0 is this; a loss later is not.
-- The restart is avoidable in principle — the host announces HDR in the stream configuration, so
-  the codec could be configured with the metadata from the start rather than restarted 57 ms in.
-  Not attempted; it touches codec configuration, which is where the copy-free path lives.
+- The restart is avoidable when the metadata is known beforehand. Since section 45 the app remembers
+  what each host announced and configures the codec with it from the start.
 
 ### The decoder tail is the disconnect, not the stream
 
@@ -2992,7 +3010,8 @@ only happened when the queue went from empty to non-empty. Bionic's `pthread_con
 nothing changes: an input event or audio packet normally arrives at an empty queue whose consumer
 is waiting, which was signalled before too. The extra calls happen during bursts (a fast mouse,
 two pads at once) and on the input packet free list, which is offered once per sent input packet
-and usually has no waiter. Video does not use these queues, because both boxes use direct submit.
+and usually has no waiter. Video did not use these queues when this was written. Since section 45 the
+Homatics queues its frames for a decoder thread, one item per frame.
 
 - [ ] **Input feel is unchanged**, with a 1000 Hz mouse and two pads at once. There is no
       instrument for input latency here; this is a feel check, and nothing is expected to change.
@@ -3055,9 +3074,8 @@ using only build flags in `moonlight-core/Android.mk` and no source patch.
 - **`enet/win32.c`** is no longer listed. It was already an empty object on Android.
 - **Kept:** `ConnectionTester.c`, because the port-flag helpers behind the connection-failure
   dialog live there, and `FakeCallbacks.c`, which `LiStartConnection()` calls. The decoder thread
-  stays because it is dead only at runtime. Both boxes use direct submit, but
-  `MediaCodecDecoderRenderer` decides that per decoder, so the thread is still reachable code.
-  Removing it would need a source patch.
+  was dead at runtime then, because both boxes used direct submit, and stayed only because removing
+  it needs a source patch. Since section 45 the Homatics uses it.
 
 **Latency.** Calls between common-c functions used to go through the PLT, because an exported
 symbol can be interposed. Now they are direct branches, and the PLT holds only libc, liblog and
@@ -3441,6 +3459,439 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 
 ---
 
+## 44. Eight commits from the September latency audit
+
+Picked from `perf/audit-batch-3` onto main. They build and the unit tests pass; **nothing in this
+section has been checked on a device**. The audit's other commits are still on that branch, whose
+own notes for them are numbered 31 to 33 there and do not match the sections with those numbers
+here.
+
+### AAudio when AudioTrack is denied the fast path — Homatics, then the Shield
+
+`AndroidAudioRenderer` reports whether the platform granted `PERFORMANCE_MODE_LOW_LATENCY`, and
+`LowLatencyAudioRenderer` releases a track that did not get it and opens AAudio instead, keeping
+the deep-buffer track only if AAudio will not open. The setting still puts AAudio first. Section 3
+measured the two paths; this makes its finding the rule.
+
+- [ ] **Homatics, setting off:** `Audio track configuration` in logcat ends in `performance mode 0`
+      and is followed by `AudioTrack was denied the fast path; trying AAudio` and `Using native
+      AAudio renderer`. Sound is audibly closer to the picture than before.
+- [ ] **Homatics: section 3's route change check, before anything else here.** Unplug and replug
+      HDMI, and change the HDMI mode, mid-stream. This box now takes the AAudio path with no
+      setting to turn it off, so if native recovery fails the sound is gone until the next stream.
+- [ ] **Shield, setting off:** the same line ends in `performance mode 1`, no AAudio line follows,
+      and nothing about the sound has changed.
+- [ ] **Pad audio off again** (section 10): sound returns to the TV through the same choice.
+
+### ADPF covers the submit thread and the whole frame — Homatics
+
+The session is created on the submit thread at the first IDR, covers that thread, the one that receives
+the video, the renderer and in balanced pacing the Choreographer thread, and is told the time from `startPicData()` to
+`releaseOutputBuffer()`. Before, it covered one thread and was told a few hundred microseconds
+against a 16.7 ms target.
+
+- [ ] `Created ADPF hint session` in logcat says `for 3 threads`, or 4 in balanced pacing, once per
+      stream. One less means that the receive thread was not found by its name.
+- [ ] **Whether the box acts on it.** Sample
+      `adb shell cat /sys/devices/system/cpu/cpufreq/policy*/scaling_cur_freq` a few times during a
+      stream, before and after. If nothing differs, note it here: the change then costs a clock
+      read and a volatile write per frame for nothing on that box.
+- [ ] **Heat.** The time reported now includes the decoder's, so a decoder slower than one frame
+      interval tells the governor that every frame is late. Compare
+      `adb shell dumpsys thermalservice` after an hour, before and after.
+- [ ] Section 28's percentiles.
+- [ ] **Twenty stream start and stop cycles without a crash.** The session is now closed by the
+      thread that reports to it, which removes a race the old close on the UI thread had.
+
+### Pad reader threads at `THREAD_PRIORITY_DISPLAY` — any driven pad
+
+- [ ] **They moved.** `adb shell ps -T -l -p $(adb shell pidof com.limelight.unofficial)` during a
+      stream: the pad's reader thread shows `NI` -4 and the renderer -8.
+- [ ] No new stutter in the picture with the pad in constant use.
+
+### Xbox pad reader: one buffer for the life of the thread — a cabled Xbox One and a 360 pad
+
+- [ ] Every button, trigger and stick reaches the host, and nothing sticks after twenty fast
+      presses.
+- [ ] Unplug and replug mid-stream: the pad comes back with nothing held.
+
+### Key-up hold only for keys the pad code handles — both boxes, bundled remote
+
+- [ ] Volume, Home and Back on the remote behave as before during a stream.
+- [ ] A short tap on a pad's face button still registers in a game that polls once per frame.
+
+### Launcher shortcut written once per session — either box
+
+- [ ] Remove a host and add it back without leaving the app: its launcher shortcut works again.
+      Section 33's shortcut checks still hold.
+
+### `profileable`
+
+- [ ] `simpleperf record -p $(adb shell pidof com.limelight.unofficial)` attaches to the release
+      build. Section 15.6 was waiting for this.
+
+---
+
+## 45. Fixes from comparing other Moonlight forks
+
+Changes for gaps found by reading other forks, one heading each. None has been checked on a device.
+Run `./gradlew clean` before the first build with them: several change native flags or C code.
+
+### Unbuffered input reaches the window — the Shield
+
+`Game` asked for unbuffered input in `onCreate()`. Android 11 drops a request made before the window
+is attached, so on the Shield stick and mouse moves were still delivered once per display frame: up
+to 16.7 ms late at 60 Hz, about 8 ms on average. That is arithmetic, not a measurement. The request
+is now made in `onAttachedToWindow()`. Run against the framework code of both versions under
+Robolectric (outside this repository), the old order left the window's setting at `0` on API 30 and
+`1f` on API 34; the new one gives `1f` on both.
+
+- [ ] **The setting is there.** During a stream:
+      `adb shell dumpsys activity top | grep mUnbufferedInputSource`. `1f` is right. `0` means
+      Android holds the events back until the next frame. Run it on the build before this one too,
+      where the Shield should say `0`.
+- [ ] **It can be felt, or not.** The manifest also sets NVIDIA's `com.nvidia.immediateInput`, and
+      nobody has checked whether that was already doing this job. Compare camera panning on a stick
+      and with a mouse, old build against new.
+- [ ] **More packets do no harm.** Moves are no longer merged into one per frame, so a pad or mouse
+      that reports at 1000 Hz now sends that many. Watch for new stutter while moving a fast mouse.
+- [ ] The Homatics is unchanged: `1f` before and after.
+
+### Decoder failures — both boxes, the Homatics first
+
+Four changes. A buffer is no longer handed out, or waited for, while a recovery is pending. A decoder
+that takes frames and returns none for half a second leads to a request for an IDR frame, then again
+after 1, 2 and 4 seconds for as long as it stays silent. If the decoder cannot be configured on the
+surface any more, the stream ends with a dialog instead of a frozen picture. None of them does
+anything on a healthy stream except compare a few numbers per frame.
+
+- [ ] **No false alarms.** After an hour of ordinary streaming the summary's `Decoder stalls:` reads
+      `0` on both boxes, and `Decoder has stopped returning frames` is not in the log. Include a still
+      desktop for a few minutes, a stream started with a display mode switch, and a locked 30 fps
+      game. A count above zero with a smooth picture means the detector is wrong, not the decoder.
+- [ ] **HDR toggles recover at once.** Section 15.3's twenty toggles. Before, the decode thread could
+      sit out its 5-second limit while the renderer waited for it. No freeze should last longer than
+      about half a second, and `Dequeue input buffer ran long` should not appear with thousands of
+      milliseconds.
+- [ ] **Leaving still looks like leaving.** Press Home, press Back, and turn the TV off mid-stream,
+      ten times in all. `The video decoder on this device stopped working` must not appear: losing
+      the surface is the normal case here, not a fault.
+- [ ] **Leaving during a recovery does not hang.** Toggle HDR on the host and press Back at the same
+      moment, twenty times. The app must return to the host's page each time. A request for a recovery
+      could slip in after the stream had begun to stop, and wait for threads that had already ended.
+- [ ] **HEVC on the Homatics, as an experiment.** Make `isKnownBrokenHevcDecoder()` return false in a
+      local build and stream HEVC until the picture freezes. If it comes back within a second and
+      `Decoder stalls:` counts it, an IDR frame is enough on this box too, and refusing HEVC there can
+      be reconsidered. If the log repeats the request and the picture stays frozen, it is not, and the
+      refusal is right. Record how often it froze per hour either way.
+
+### Debug builds no longer run common-c's FEC self-test — both boxes
+
+Run `./gradlew clean` before the first debug build with this change. `ndk-build` recompiles a file
+when its source changes, not when a flag in `Android.mk` does, so an existing checkout keeps linking
+the old objects, self-test included. That happened while checking this change.
+
+- [ ] **Re-record section 28's table**, overlay off, on the scene and host it used. Receive-to-enqueue
+      should drop on a stream with FEC; end-to-end should drop by the same amount.
+- [ ] `Actual receive buffer size` no longer appears in a debug build's log at stream start. It came
+      from the same switch, so its absence shows that the new build is the one running.
+
+### The 32-bit native code is built for speed — the Homatics
+
+The NDK compiles 32-bit release code for minimum size unless told otherwise, and nothing here told it
+otherwise. All of moonlight-core and the xow driver was affected, on this box only.
+
+- [ ] **Measure it.** Compare the submit thread's CPU time per byte received, old build against new,
+      with section 15.6's paired schedstat runs. Section 20's AES-GCM figures were taken with the old
+      flags, so re-record those too. No difference is a valid result: the busiest
+      Reed-Solomon loops are NEON intrinsics, which the flag hardly changes, and Opus is prebuilt.
+- [ ] Ten minutes of streaming with sound and a pad on the Xbox adapter, since every native library
+      was recompiled.
+
+### Gyro and touchpad moves survive jitter — both boxes, on Wi-Fi
+
+ENet used to discard a share of the unreliable input packets whenever its acknowledgements slowed
+down. Those are controller motion, controller touchpad moves and touch moves; sticks and buttons are
+sent reliably and could only be delayed. `patches/moonlight-common-c/0003` turns that off.
+
+- [ ] **Gyro aiming stays smooth** on 5 GHz Wi-Fi while another device downloads, moving the stick at
+      the same time, with a pad whose gyro reaches the host: a USB Switch Pro on either box, or a
+      DualSense over Bluetooth on the Homatics. The old build should stutter now and then. If it does
+      not, there was nothing to fix on this network. On Ethernet expect no difference.
+
+### A busy decoder no longer blocks the network — both boxes
+
+After each frame the submit thread fetches the buffer for the next one. If the decoder had none free
+it waited, for up to 5 seconds. With direct submit that is the thread reading video packets. It now
+asks once and moves on, and the next frame waits for the buffer when it arrives.
+
+- [ ] **How often it matters.** Read `Input buffer not ready ahead of the frame:` in the summary after
+      ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
+      had a buffer and this change does nothing on that box. A large number next to fewer
+      `Frame losses` than before is the improvement.
+- [ ] **The wait does not just move.** Where the count is high, the next frame waits for the buffer
+      itself. `Enqueue to decoder` in a debug build's summary has that wait, and so has `End to end`.
+
+### A frame larger than the decoder's input buffer — both boxes
+
+Such a frame used to crash the app. The decoder is now restarted with a larger buffer and the host is
+asked for a new keyframe. Neither box's own buffer size is known, so this may never have been reachable.
+
+- [ ] **Read `Largest frame / input buffer:`** in the summary on both boxes, once at 1080p and once at
+      4K, each at the highest bitrate in use. Write the numbers down here. If the buffer is several
+      times the largest frame, there is nothing more to do.
+- [ ] **Force it.** In a local build start with `requestedInputSize = 100_000`, which any 4K keyframe
+      exceeds if the codec honours it. `does not fit the decoder's` should appear once, followed by
+      `Codec recovery attempt: 1`, and the picture should come back within a second. If the codec
+      ignores the small size, the line never appears and this cannot be forced on that box.
+
+### Frames reach the Homatics' decoder from a thread of their own — the Homatics
+
+Both boxes used direct submit: the thread that reads the video socket also hands frames to the decoder.
+Another project measured this on a Box R 4K Plus, which has the same chip, with AV1 at 1440p and
+60 Mbps over Wi-Fi, 75 seconds each. With direct submit it lost 63 frames for good and the kernel
+dropped about 650 packets a minute; without, 0 or 1 frame and no packets. Their build had other patches
+as well, and the added delay was not measured. Direct submit is now off for `c2.amlogic` decoders. The
+Shield keeps it.
+
+- [ ] **Compare lost frames**, the build before this against this one, at the highest bitrate in use,
+      over Wi-Fi and Ethernet, three runs each. Take `Frame losses:` from the summary, and
+      `RcvbufErrors` from `adb shell cat /proc/net/snmp | grep Udp:` before and after each run.
+- [ ] **Compare delay.** `Enqueue to decoder` in a debug build's summary is the whole cost of this
+      change. A frame now changes threads once more, which should be well under a millisecond at p50.
+      A high p99 means that frames queue up behind a busy decoder. `End to end` includes it, and is the
+      number to compare between the two ways: switch by emptying `DirectSubmit.TOO_SLOW_PREFIXES`, not
+      by going back to an older build, whose `End to end` leaves this part out. **If direct submit is
+      faster and loses nothing on this network, go back to it:** delete the entry for good.
+- [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
+- [ ] `Direct submit: false` in the summary here, `true` on the Shield.
+
+### No decoder restart at the start of an HDR stream — both boxes
+
+Every HDR stream lost 4 to 5 frames in its first tenth of a second (section 28), because the host's
+HDR metadata arrives after the decoder has started and only a restart can apply it. The metadata of
+each host is now remembered and the decoder starts with it.
+
+The other way out, `perf/hdr-inband-metadata`, relies on decoders that read the metadata from the
+video itself, and must not be merged until a box is seen entering HDR that way. This does not depend
+on it: the decoder is still given the metadata, only earlier.
+
+- [ ] **Second stream from the same host, HDR on.** The summary should read
+      `HDR metadata: remembered, restarts 0`, `Codec recovery attempt` should not be in the log, and
+      `Frame losses` should be 0 at the start. The first stream still shows
+      `not remembered, restarts 1`.
+- [ ] **The TV enters HDR** in that second stream, and the picture looks the same as in the first.
+- [ ] **HDR switched off on the host between two streams.** One restart, a correct SDR picture, and
+      `not remembered` in the stream after that.
+- [ ] **A different display on the host**, or a virtual one of another brightness: one restart, then none
+      in the next stream.
+
+### Four keys that arrived wrong — both boxes, any USB or Bluetooth keyboard
+
+Numpad Enter was sent as text, which games do not see. The extra key of ISO keyboards, next to the left
+Shift, was sent as the backslash key. Print Screen was sent with a code Windows does not use for it.
+
+- [ ] **Numpad Enter** works in a game, and types a new line in a text editor.
+- [ ] **The ISO key**, with the matching layout on the host: `\` and `|` on a British one, `<` and `>` on
+      a German one. The key next to Enter still types what it did.
+- [ ] **Print Screen** takes a screenshot on the host. Android may keep this key for itself.
+- [ ] **The Menu key** still opens a context menu.
+
+### Emoji typed on the soft keyboard — both boxes
+
+Java's own variant of UTF-8 went to the host, which writes an emoji as two halves the host cannot
+decode. Everything else is the same in both.
+
+- [ ] **Type an emoji** in a text editor on the host. It arrives as itself, also between ordinary letters.
+
+### Sticks skip the soft keyboard's process — both boxes, pads Android drives
+
+The stream's window can receive text, and Android sends stick and captured mouse events of such a window
+through the keyboard's process before the app gets them. Buttons and keys were already taken earlier.
+The window now takes part only while the keyboard is open or opening. Another project measured 1.3 ms
+before and 0.7 ms after on an Android 14 tablet. Nothing has been measured on either box.
+
+- [ ] **The keyboard opens** from the menu and from the three-finger tap, within about half a second, ten
+      times in a row, also right after closing it.
+- [ ] **Typing works as before**: text arrives, the preview shows it, the d-pad moves around the keys, and
+      Back closes the keyboard and not the stream.
+- [ ] **After closing it**, sticks and buttons reach the game at once.
+- [ ] **Typing from a phone's remote app.** Without the keyboard open on the TV, the phone has no text
+      field to type into any more. Open it from the menu first.
+- [ ] **If the keyboard does not open**, delete `FLAG_ALT_FOCUSABLE_IM` in `Game.onCreate()` and in
+      `softKeyboardStep`. Nothing else depends on it.
+
+### Controller state that went wrong when something else changed — both boxes
+
+- [ ] **Hold a stick and open the stream menu** with the other hand's Start. The character stops while the
+      menu is open. Before, it kept running. Pads Android drives; USB-driven ones are below.
+- [ ] **Unplug or switch off a second device** while player 1 holds something: a TV remote whose D-pad was
+      used, or a second pad with multi-controller off. Player 1 keeps what is held.
+- [ ] **Rumble** reaches only the pad it is for, also when another pad is on but has not been used yet.
+- [ ] **D-pad and triggers of a pad that sends them as keys**: hold a direction and move a stick. The
+      direction stays held.
+- [ ] **Quit combo** (Start, Back, LB and RB) held for more than a second ends the stream without the menu
+      showing first.
+- [ ] **Mouse mode**: turn it off while holding A. The left button is released on the host.
+- [ ] **A keyboard with a stick or a media dial** does not take a player's place, if you have one.
+
+### A pad used as a mouse moves smoothly — both boxes
+
+The pointer moved 20 times a second and dropped anything below a pixel per step. It now moves about once
+per frame, at the same speed, and slow movements add up.
+
+- [ ] **Mouse mode** from the stream menu: the pointer glides, a light push moves it slowly and steadily,
+      and scrolling with the other stick is as fast as before.
+
+### The TV remote does not become player 1 — both boxes
+
+The host keeps the first type it is told for a player. If the remote's D-pad was pressed before the pad
+was used, player 1 was a plain pad for the whole stream, without motion or trigger rumble. Attached pads
+now come first, and a single pad is announced when the stream starts instead of with its first input.
+
+- [ ] **Press the remote's D-pad first**, then use the pad. The host log (Sunshine) shows the pad's real
+      type for controller 0, and rumble works. Afterwards the remote's D-pad still moves player 1.
+- [ ] **One pad, not touched**: the host shows a controller as soon as the stream starts.
+- [ ] **Two pads**: neither is announced at the start, and the one used first is player 1. If a TV
+      remote is used before either, both are numbered then, in the order Android lists them.
+- [ ] **Two pads with "Automatic gamepad presence detection" off.** Hold a trigger on one and switch the
+      other on. The trigger stays held in the game.
+- [ ] **Switch a pad on during a stream.** The host shows it after about two seconds without touching it,
+      once, and not twice for a pad on a cable that our driver takes over.
+- [ ] **Remote only, no pad on**: pressing its D-pad does not make a controller appear and vanish on the
+      host.
+
+### Wireless pads whose receiver is also a keyboard — both boxes
+
+A USB pad is left to Android if Android has an input device with the same IDs. Some 2.4 GHz receivers,
+such as 8BitDo's in Xbox mode, also have a keyboard or mouse with those IDs, and then nobody drove the
+pad. Only a gamepad counts now.
+
+- [ ] **Such a receiver**, if you have one: the pad works in a stream after the USB permission is given.
+- [ ] **Pads Android already drives on a cable** are still left to it, with the USB override setting off.
+      `Counting UsbDevice` in the log should not name them.
+
+### Xbox pads that send nothing, or a held guide button — both boxes
+
+Only for pads our own driver takes. Xbox 360 type pads now get the start-up request that Windows sends,
+and Xbox One type pads the LED and "authentication done" packets and a command that turns their audio
+interface off, all as in Linux's xpad driver.
+
+- [ ] **Each Xbox type pad you have**, on a cable with the USB override setting on: every button, the guide
+      button and rumble work as before, and `Initialization transfer failed` is not in the log.
+
+### A USB pad comes back after a failed transfer — both boxes
+
+One failed read made our Xbox and Switch Pro drivers give the pad up until it was unplugged or the next
+stream. It is now claimed again after a second if it is still plugged in, at most five times a minute.
+
+- [ ] **Unplug and replug a driven pad** mid-stream, ten times, also quickly. It works each time, as the
+      same player, and `Claiming USB pad again` is not in the log.
+- [ ] **Leave a stream within a second of plugging a pad in.** The pad then works on the Android home
+      screen. It used to be possible to claim it after the stream had ended.
+- [ ] **A loose cable or a hub that resets**, if you can provoke one: `Claiming USB pad again after a
+      failure` appears and the pad works again.
+- [ ] A cabled pad on the GIP driver (the pad audio setting) is not covered: its native reader reports
+      no failure.
+
+### The stream menu with a pad on our USB driver — both boxes
+
+Pads on the Xbox adapter, on a cable with our driver, and Switch Pro pads on USB could not open the
+stream menu, and went on playing the game while it was open. Holding Start now opens it, as for other
+pads. In the menu the D-pad or left stick moves, A chooses and B goes back.
+
+- [ ] **Hold Start for a second and let go.** The menu opens. Every submenu can be reached, used and left
+      with the pad.
+- [ ] **Choose a row with A, then leave the menu with B.** Neither press reaches the game.
+- [ ] **Hold a stick, open the menu with the TV remote.** The character stops, and moves again after the
+      menu has closed and the stick has been moved.
+- [ ] **Move a mouse over the menu first**, then use the pad. The selection comes back.
+- [ ] **Two pads**: the second one also moves in the menu, and does not play while it is open.
+- [ ] **Mouse mode** from the menu works for these pads.
+
+### Short button taps no longer stop the main thread — both boxes, pads Android drives
+
+A button let go within 25 ms is kept pressed until 25 ms are over, so that no game misses it. The main
+thread slept through that time and everything else waited: sticks, the other pads, the mouse. Now only
+that pad's own buttons wait.
+
+- [ ] **Tap A as fast as you can** in a game that counts presses, or on a pad test page on the host. No
+      press is lost and none sticks.
+- [ ] **Two buttons rolled quickly**, such as A then B: both arrive, in that order.
+- [ ] **Move the stick while tapping.** The movement stays smooth.
+- [ ] **The TV remote's volume keys** still change the volume at once.
+
+### Leaving while the stream starts really ends the attempt — both boxes
+
+Back during "Establishing connection" closed the screen, but the attempt went on. If it succeeded, nobody
+stopped it: the host kept streaming, and the next start waited forever for it to end.
+
+- [ ] **Press Back at once after choosing an app**, then choose it again. The second attempt connects.
+      The log says `Stopped while launching` or `Stopped before connecting`, or shows moonlight-core
+      giving up.
+- [ ] **Press Back a second or two later**, during moonlight-core's own stages. Same, and no error dialog
+      appears on the way out.
+- [ ] **Press Back just as the picture appears.** The next start works.
+- [ ] **With one game running, start another, confirm quitting the first, and press Back at once.** The
+      first game is still running on the host, unless the log shows that quitting had begun.
+- [ ] **A start that fails**, such as with the host's firewall closed, still ends with the error dialog,
+      once.
+
+### Starting again right after a start that failed — both boxes
+
+Sunshine ignores a new launch for 10 s after one that never connected, and the stream then fails. The app
+now waits for the rest of that time, with the message "Waiting for the host to be ready…".
+
+- [ ] **Start an app, press Back while it connects, start it again at once.** It says it is waiting,
+      then connects within about 10 s. The log has `Waiting N ms for the host to drop the launch`.
+- [ ] **Back during that wait** closes the screen at once.
+- [ ] **Quit a running stream and start again.** No wait.
+
+### A host that stops answering no longer hangs the app — both boxes
+
+Launch, resume and quit used to wait forever for the host's answer. They now give up after 2 minutes.
+
+- [ ] **A slow launch still works.** In Sunshine, give an app a "do" command that takes 30 s, such as
+      `timeout /t 30`. The stream starts after it.
+- [ ] **A host that freezes during the launch** (suspend the Sunshine process) ends with an error after
+      2 minutes, and the launch is not sent again.
+
+### A host appears online although its local address is dead — both boxes
+
+- [ ] **Add a host by a second address** (a VPN or forwarded one), then make its local address
+      unreachable. It shows as online within a second or so, not after several.
+- [ ] **At home**, the log's `Parallel poll for … returned address` still names the local address.
+
+### The client keeps its identity — both boxes
+
+- [ ] **Update over an installed version.** Every host is still paired.
+- [ ] **A fresh installation** pairs with a host, and is still paired after the app has been stopped and
+      started again.
+
+### Back and B close a message — both boxes
+
+- [ ] **Cause an error dialog in a stream**, such as by starting an app on a host that has just been
+      switched off. Back on the remote and B on a pad both do what OK does.
+- [ ] **The same on the host screen:** open a host's details, and add a host at an address where there is
+      none. On the Homatics Back takes another way through Android there than during a stream.
+- [ ] **The PIN for pairing** stays on the screen when Back or B is pressed.
+
+### A 4K stream runs at 3840x2160 — both boxes, on a TV that also offers 4096x2160
+
+- [ ] **Start a 4K stream.** The log's `Best display mode` says 3840x2160, not 4096x2160, and the TV's own
+      information screen agrees. The picture fills the screen and nothing is cut off at the sides.
+
+### Sound comes back after the TV or receiver was switched — both boxes
+
+With surround sound over HDMI, everything after such a switch used to be silent.
+
+- [ ] **Stream with 5.1 or 7.1 sound** and switch the TV or receiver to another input and back, or turn
+      the receiver off and on. The sound returns within about a second of the picture. The log has
+      `Replaced the audio track after its output went away`, and the number of replacements at the end.
+- [ ] **The same in stereo.** Android or AAudio does it alone there, usually without that line.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3479,6 +3930,8 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 | §25 | The Homatics on a 1080p60 display, streaming H.264 — the Shield keeps RFI and never runs the patch |
 | §28 batches | Both batches re-run back to back, to separate HDR from a display renegotiation |
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
+| §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
+| §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |

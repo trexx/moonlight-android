@@ -69,7 +69,7 @@ broader issue set than the `lintVitalRelease` that `assembleRelease` triggers on
 
 | Path | Frequency | File |
 |---|---|---|
-| `submitDecodeUnit()` | per decode unit — ≥ once per frame, several times per IDR | `MediaCodecDecoderRenderer.java` |
+| `submitDecodeUnit()`, `startPicData()` | per decode unit — ≥ once per frame, several times per IDR | `MediaCodecDecoderRenderer.java` |
 | Output / render loop | per frame | `MediaCodecDecoderRenderer.java` |
 | `ProConController.handleRead()` | ~120 Hz per controller | `ProConController.java` |
 
@@ -138,6 +138,9 @@ Robolectric:
 - `StickCalibration` — split from `ProConController`, which needs a USB device.
 - `FramePacingSelector` — split from `Game`, which needs an `Activity` and a `Display`; it returns
   a `Decision` and `Game` logs it, rather than logging from inside the decision.
+- `ThreadLookup` — finds a native thread's ID by its name, for the performance hint session; split from
+  `MediaCodecDecoderRenderer`.
+- `DisplayModeLimit` — how wide a display mode a stream may choose; split from `Game`.
 - `PresentationTimestamps` — the PTS clock choice and uniqueness bump, split from the submit
   path in `MediaCodecDecoderRenderer`; static methods so the hot path pays no dispatch.
 - `HttpInterrupts` — was already pure apart from one log call; the caller logs instead.
@@ -149,13 +152,51 @@ Robolectric:
 - `ControllerLedColor` — was already pure.
 - `LaunchRetry` — the app launch stage's retry loop, split from `NvConnection`, which needs a host;
   it reports through an interface and `NvConnection` logs.
+- `ConnectionSlot` — which connection may use moonlight-core, and who gives it back when the user leaves
+  while it starts; split from `NvConnection`.
+- `PendingLaunch` — how long a launch waits for Sunshine to drop the one before it; split from
+  `NvConnection`.
+- `PollSelection` — which of a host's addresses is used while all are being asked; split from
+  `ComputerManagerService`.
 - `ArrivalRetry` — whether a controller arrival the host could not take yet stays pending, and
   whether to log; split from `ControllerHandler`, which logs.
 - `HostXmlNumbers` — the numeric fields of a host's XML replies; split from `NvHTTP` and returns an
   empty result, because `XmlPullParserException` cannot be constructed under the stubbed
   android.jar, so `NvHTTP` throws.
+- `HostReplies` — the hexadecimal fields and the version in a host's replies, null if malformed, for the
+  same reason; split from `PairingManager` and `NvHTTP`.
+- `IdentityFiles` — reads and writes the client's certificate and key, and tells missing from unreadable;
+  split from `AndroidCryptoProvider`.
+- `TrackRestarts` — how often a dead audio track is replaced; split from `AndroidAudioRenderer`.
+- `ControllerButtonKeys` — which keycodes `ControllerHandler` maps, so that the rest never waits in
+  `TapQueue`; split from it.
+- `TapQueue` — how long the release of a short button tap waits, and what waits behind it; split from
+  `ControllerHandler`.
+- `DeviceTable`, `PlayerSlots` — the attached controllers, readable from every thread that sends input,
+  and which player numbers are taken; split from `ControllerHandler`.
+- `UsbInputRecognition`, `RetakeLimit` — which of Android's input devices keep our USB drivers off a
+  pad, and how often a pad that failed is claimed again; split from `UsbDriverService`.
+- `PadMenu` — whether a USB-driven pad's report goes to the game, opens the stream menu or moves in it;
+  split from `ControllerHandler`.
+- `AxisState`, `StickMouse` — how hat and trigger axes combine with the keys that report the same
+  thing, and the pointer speed of a pad used as a mouse; split from `ControllerHandler`.
+- `HostShortcutNames` — when a host's launcher shortcut has to be written again; split from
+  `ShortcutHelper`, which needs an `Activity`.
+- `DecoderStallDetector` — when a decoder that still takes frames has gone silent; split from
+  `MediaCodecDecoderRenderer`, which counts and logs it. Called once per frame on the submit thread,
+  so it is a final class handed a timestamp the frame already carries.
+- `InputBufferSizing` — how large an input buffer to ask for after a frame did not fit; split from
+  `MediaCodecDecoderRenderer`, which restarts the codec.
+- `RecoveryBudget` — how many decoder recoveries are allowed before an error is fatal; split from
+  `MediaCodecDecoderRenderer`, which passes the time in.
+- `DirectSubmit` — which decoders are fed from the network receive thread; split from
+  `MediaCodecHelper`, which cannot load on a JVM.
+- `HdrMetadataMemory` — what to remember of a host's HDR metadata for the next stream; `Game` loads
+  and stores it.
+- `SoftKeyboardFocus` — when the stream's window takes part in soft keyboard input; `Game` changes the
+  window and asks for the keyboard.
 - `KeyLocationTable` — the keyboard layout table and its bounds; split from `KeyboardTranslator`,
-  which needs an `InputDevice` to ask.
+  which needs an `InputDevice` to ask. `KeyboardTranslator.toWindowsKey()` is static and tested too.
 
 `SettingsTreeTest` and `JniExportsTest` are the two tests with no class behind them: they parse
 source files as text. The first reads `res/xml` to guard the settings tree's shape. The second

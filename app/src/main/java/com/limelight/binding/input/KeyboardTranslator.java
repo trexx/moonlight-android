@@ -7,6 +7,7 @@ import android.util.SparseArray;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 
+import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.utils.KeyMapper;
 
 
@@ -66,7 +67,7 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
     public static final int VK_SEMICOLON = 59;
     public static final int VK_SLASH = 47;
     public static final int VK_SPACE = 32;
-    public static final int VK_PRINTSCREEN = 154;
+    public static final int VK_PRINTSCREEN = 0x2c;
     public static final int VK_TAB = 9;
     public static final int VK_LEFT = 37;
     public static final int VK_RIGHT = 39;
@@ -124,10 +125,17 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
     }
 
     /**
-     * @return true if this device's layout maps the keycode onto a different QWERTY key, meaning
-     *         the raw keycode would be wrong to send as-is
+     * @return true if {@link #translate} returns the key's position on a US keyboard, which the host
+     *         can turn back into a scancode. False if it only knows what the key means in the
+     *         keyboard's own layout, which must be sent with {@code SS_KBE_FLAG_NON_NORMALIZED}.
      */
-    public boolean hasNormalizedMapping(int keycode, int deviceId) {
+    public boolean hasNormalizedMapping(int keycode, int deviceId, int scancode) {
+        // Known by its scancode. The host has to press the position too: its virtual key code means
+        // nothing in some layouts that have the key, the British one among them.
+        if (scancode == KeyMapper.SCANCODE_ISO_KEY) {
+            return true;
+        }
+
         if (deviceId >= 0) {
             KeyboardMapping mapping = keyboardMappings.get(deviceId);
             if (mapping != null) {
@@ -164,8 +172,6 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
      * @return a GFE keycode for the given keycode
      */
     public short translate(int keycode, int deviceId, int scancode) {
-        int translated;
-
         // If a device ID was provided, look up the keyboard mapping
         if (deviceId >= 0) {
             KeyboardMapping mapping = keyboardMappings.get(deviceId);
@@ -179,6 +185,27 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
             }
         }
         
+        int translated = toWindowsKey(keycode, scancode);
+        return translated < 0 ? 0 : toWireKeycode(translated);
+    }
+
+    /**
+     * The part of {@link #translate} that needs no keyboard.
+     *
+     * @param keycode the key's position on a US keyboard, as an Android keycode
+     * @param scancode as for {@link #translate}
+     * @return the Windows virtual key code, or a negative number if there is none
+     */
+    static int toWindowsKey(int keycode, int scancode) {
+        // The key next to the left Shift on ISO keyboards. Android gives it the keycode of whatever
+        // its layout prints there, usually the backslash's, so only the scancode tells it from the
+        // key that a US keyboard has. Sent as a backslash it typed the wrong character.
+        if (scancode == KeyMapper.SCANCODE_ISO_KEY) {
+            return KeyMapper.getWindowsKeyCode(scancode);
+        }
+
+        int translated;
+
         // This is a poor man's mapping between Android key codes
         // and Windows VK_* codes. For all defined VK_ codes, see:
         // https://msdn.microsoft.com/en-us/library/windows/desktop/dd375731(v=vs.85).aspx
@@ -219,7 +246,7 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
                 case KeyEvent.KEYCODE_CTRL_LEFT -> VK_LCONTROL;
                 case KeyEvent.KEYCODE_CTRL_RIGHT -> 0xA3;
                 case KeyEvent.KEYCODE_DEL -> VK_BACK_SPACE;
-                case KeyEvent.KEYCODE_ENTER -> 0x0d;
+                case KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> 0x0d;
                 case KeyEvent.KEYCODE_PLUS, KeyEvent.KEYCODE_EQUALS -> 0xbb;
                 case KeyEvent.KEYCODE_ESCAPE -> VK_ESCAPE;
                 case KeyEvent.KEYCODE_FORWARD_DEL -> 0x2e;
@@ -248,7 +275,7 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
                 // KEYCODE_PRINT is API 36 and KEYCODE_SCREENSHOT API 35, so neither box reaches
                 // them yet. VK_PRINT and VK_SNAPSHOT are what the host expects for the two.
                 case KeyEvent.KEYCODE_PRINT -> 0x2a;
-                case KeyEvent.KEYCODE_SCREENSHOT -> 0x2c;
+                case KeyEvent.KEYCODE_SCREENSHOT -> VK_PRINTSCREEN;
                 case KeyEvent.KEYCODE_TAB -> VK_TAB;
                 case KeyEvent.KEYCODE_DPAD_LEFT -> VK_LEFT;
                 case KeyEvent.KEYCODE_DPAD_RIGHT -> VK_RIGHT;
@@ -264,17 +291,26 @@ public class KeyboardTranslator implements InputManager.InputDeviceListener {
                 case KeyEvent.KEYCODE_NUMPAD_DOT -> 0x6E;
                 // Android has no keycode for this key. Fall back to translating the
                 // hardware scancode, which is a Linux evdev code, into a Windows VK.
-                // NOT_TRANSLATED rather than an early return: a switch expression has
-                // to produce a value, so the caller checks for it just below.
                 default -> scancode >= 0 ? KeyMapper.getWindowsKeyCode(scancode) : NOT_TRANSLATED;
             };
-
-            if (translated < 0) {
-                return 0;
-            }
         }
-        
-        return (short) ((KEY_PREFIX << 8) | translated);
+
+        return translated;
+    }
+
+    /**
+     * @return modifier bits the host needs with this key besides the ones being held
+     */
+    public static byte getImpliedModifiers(int keycode) {
+        return switch (keycode) {
+            // The host protocol only has the single US =/+ virtual key, which we send for both
+            // KEYCODE_EQUALS and KEYCODE_PLUS. Android's KEYCODE_PLUS is semantic rather than
+            // positional, so it arrives without a Shift modifier and would otherwise type '='.
+            case KeyEvent.KEYCODE_PLUS -> KeyboardPacket.MODIFIER_SHIFT;
+            // Both Enter keys have the same virtual key code, and some programs tell them apart
+            case KeyEvent.KEYCODE_NUMPAD_ENTER -> KeyboardPacket.MODIFIER_EXTENDED;
+            default -> 0;
+        };
     }
 
     /**

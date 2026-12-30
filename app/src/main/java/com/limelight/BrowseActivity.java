@@ -3,6 +3,7 @@ package com.limelight;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -150,7 +151,11 @@ public class BrowseActivity extends Activity {
                 startComputerUpdates();
 
                 // Force a keypair to be generated early to avoid discovery delays
-                PlatformBinding.getCryptoProvider(BrowseActivity.this).getClientCertificate();
+                try {
+                    PlatformBinding.getCryptoProvider(BrowseActivity.this).getClientCertificate();
+                } catch (UncheckedIOException e) {
+                    // Logged already. The next request to a host tries again.
+                }
             }).start();
         }
 
@@ -1220,9 +1225,9 @@ public class BrowseActivity extends Activity {
                         final String pinStr = PairingManager.generatePinString();
 
                         // Spin the dialog off in a thread because it blocks
-                        Dialog.displayDialog(BrowseActivity.this, getResources().getString(R.string.pair_pairing_title),
+                        Dialog.displayPersistentDialog(BrowseActivity.this, getResources().getString(R.string.pair_pairing_title),
                                 getResources().getString(R.string.pair_pairing_msg)+" "+pinStr+"\n\n"+
-                                getResources().getString(R.string.pair_pairing_help), false);
+                                getResources().getString(R.string.pair_pairing_help));
 
                         PairingManager pm = httpConn.getPairingManager();
 
@@ -1247,7 +1252,11 @@ public class BrowseActivity extends Activity {
                             success = true;
 
                             // Pin this certificate for later HTTPS use
-                            managerBinder.getComputer(computer.uuid).serverCert = pm.getPairedCert();
+                            ComputerDetails known = managerBinder.getComputer(computer.uuid);
+                            if (known != null) {
+                                known.serverCert = pm.getPairedCert();
+                            }
+                            // Otherwise the user has removed the host while it was pairing
 
                             // Invalidate reachability information after pairing to force
                             // a refresh before reading pair state again

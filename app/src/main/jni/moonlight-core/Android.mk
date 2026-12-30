@@ -145,11 +145,8 @@ LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DLC_ANDROID -DHAVE_CLOCK_GETTIME=1 -DUSE_MBED
 # A new native method that omits JNIEXPORT fails at its first call with UnsatisfiedLinkError, which
 # is loud, not silent.
 #
-# What this cannot remove is code that is dead only at runtime. common-c's decoder thread (used when
-# a decoder lacks CAPABILITY_DIRECT_SUBMIT) is started from a branch of a function the stream does
-# call, and MediaCodecDecoderRenderer decides direct submit per decoder at runtime, so the thread
-# and the LiWaitForNextVideoFrame / LiCompleteVideoFrame pair it drives all stay. Removing them
-# would mean patching common-c's source, which this file avoids.
+# common-c's decoder thread stays, and is needed: the Homatics' decoders are fed from it. See
+# DirectSubmit.java.
 #
 # ndk-build does not track compiler flags, so after changing this line locally an incremental build
 # relinks the old objects and appears to do nothing. Delete app/build/intermediates/cxx first. CI
@@ -168,8 +165,17 @@ LOCAL_LDLIBS := -llog -laaudio
 # ML_TRACE_* macros expand to ATrace calls, and libandroid, which is where those calls live.
 # AGP passes NDK_DEBUG=1 for debuggable variants and 0 otherwise, so a release build neither
 # compiles a marker nor takes on the library dependency. See profiling.h.
+#
+# common-c's own LC_DEBUG is deliberately not defined here, although upstream defines it for debug
+# builds. It turns on a self-test of the FEC code: for every video frame that carries parity, the
+# receive thread waits for one packet more than it needs, throws a packet away and rebuilds it. All
+# of that lands between a frame's first packet and its hand-over to the decoder, so the debug build,
+# the only one that records latency percentiles, was measuring the test along with the stream.
+#
+# Define it by hand when working on common-c itself. It also enables common-c's assertions, its
+# leak counters and a log line with the granted receive buffer size.
 ifeq ($(NDK_DEBUG),1)
-LOCAL_CFLAGS += -DLC_DEBUG -DMOONLIGHT_PROFILING
+LOCAL_CFLAGS += -DMOONLIGHT_PROFILING
 LOCAL_LDLIBS += -landroid
 endif
 

@@ -63,37 +63,34 @@ public class PairingManager {
         return new String(hexChars);
     }
     
-    private static byte[] hexToBytes(String s) {
-        int len = s.length();
-        if (len % 2 != 0) {
-            throw new IllegalArgumentException("Illegal string length: "+len);
+    /**
+     * Reads a mandatory hexadecimal field. A malformed one fails the pairing like any other malformed
+     * reply. It used to throw an unchecked exception on the pairing thread, which crashed the app.
+     *
+     * @param minBytes the least that the caller is going to take out of it
+     */
+    private static byte[] getXmlHex(String reply, String tagname, int minBytes) throws XmlPullParserException, IOException {
+        byte[] bytes = HostReplies.parseHex(NvHTTP.getXmlString(reply, tagname, true), minBytes);
+        if (bytes == null) {
+            throw new XmlPullParserException("Malformed "+tagname+" in host response");
         }
-
-        byte[] data = new byte[len / 2];
-        for (int i = 0; i < len; i += 2) {
-            data[i / 2] = (byte) ((Character.digit(s.charAt(i), 16) << 4)
-                                 + Character.digit(s.charAt(i+1), 16));
-        }
-        return data;
+        return bytes;
     }
-    
+
     private X509Certificate extractPlainCert(String text) throws XmlPullParserException, IOException
     {
         // Plaincert may be null if another client is already trying to pair
-        String certText = NvHTTP.getXmlString(text, "plaincert", false);
-        if (certText != null) {
-            byte[] certBytes = hexToBytes(certText);
-
-            try {
-                CertificateFactory cf = CertificateFactory.getInstance("X.509");
-                return (X509Certificate)cf.generateCertificate(new ByteArrayInputStream(certBytes));
-            } catch (CertificateException e) {
-                e.printStackTrace();
-                throw new RuntimeException(e);
-            }
-        }
-        else {
+        if (NvHTTP.getXmlString(text, "plaincert", false) == null) {
             return null;
+        }
+
+        byte[] certBytes = getXmlHex(text, "plaincert", 1);
+        try {
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            return (X509Certificate)cf.generateCertificate(new ByteArrayInputStream(certBytes));
+        } catch (CertificateException e) {
+            e.printStackTrace();
+            throw new XmlPullParserException("Malformed plaincert in host response");
         }
     }
     
@@ -123,6 +120,7 @@ public class PairingManager {
         }
     }
     
+    /** @return false also for a signature or key that cannot be used, as both are the host's to choose */
     private static boolean verifySignature(byte[] data, byte[] signature, Certificate cert) {
         try {
             Signature sig = PairingManager.getSha256SignatureInstanceForKey(cert.getPublicKey());
@@ -131,7 +129,7 @@ public class PairingManager {
             return sig.verify(signature);
         } catch (NoSuchAlgorithmException | SignatureException | InvalidKeyException e) {
             e.printStackTrace();
-            throw new RuntimeException(e);
+            return false;
         }
     }
     
@@ -259,7 +257,7 @@ public class PairingManager {
         }
         
         // Decode the server's response and subsequent challenge
-        byte[] encServerChallengeResponse = hexToBytes(NvHTTP.getXmlString(challengeResp, "challengeresponse", true));
+        byte[] encServerChallengeResponse = getXmlHex(challengeResp, "challengeresponse", hashAlgo.getHashLength() + 16);
         byte[] decServerChallengeResponse = decryptAes(encServerChallengeResponse, aesKey);
         
         byte[] serverResponse = Arrays.copyOfRange(decServerChallengeResponse, 0, hashAlgo.getHashLength());
@@ -276,7 +274,7 @@ public class PairingManager {
         }
         
         // Get the server's signed secret
-        byte[] serverSecretResp = hexToBytes(NvHTTP.getXmlString(secretResp, "pairingsecret", true));
+        byte[] serverSecretResp = getXmlHex(secretResp, "pairingsecret", 16);
         byte[] serverSecret = Arrays.copyOfRange(serverSecretResp, 0, 16);
         byte[] serverSignature = Arrays.copyOfRange(serverSecretResp, 16, serverSecretResp.length);
 

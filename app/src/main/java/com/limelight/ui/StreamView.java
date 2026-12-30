@@ -150,7 +150,12 @@ public class StreamView extends SurfaceView {
         return super.onKeyPreIme(keyCode, event);
     }
 
-    /** {@inheritDoc} Always true: this is what makes the IME target this view. */
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Always true: this is what makes the IME target this view, once {@link SoftKeyboardFocus} lets
+     * the window take part in soft keyboard input at all.
+     */
     @Override
     public boolean onCheckIsTextEditor() {
         return true;

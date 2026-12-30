@@ -1,5 +1,6 @@
 package com.limelight;
 
+import android.app.AlertDialog;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -47,6 +48,9 @@ public class GameMenu {
 
     // One menu is one chain of dialogs; see showMenuDialog for what it settles.
     private final DialogChain chain = new DialogChain();
+
+    // The level that is on screen
+    private AlertDialog dialog;
 
     /** Building the menu shows it immediately; there is no separate show call. */
     public GameMenu(Game game, NvConnection conn, GameInputDevice device) {
@@ -140,7 +144,8 @@ public class GameMenu {
      * <p>The battery label is shown afresh at every level, so a reading that changed while a
      * submenu was up is picked up on the way back, and hidden only when the whole chain ends.
      * Every dialog's {@code onDismiss} fires, including a parent's after its child has opened, so
-     * each one takes a {@link DialogChain} token and only the latest holder hides the label.
+     * each one takes a {@link DialogChain} token and only the latest holder hides the label. The
+     * controllers are told of the menu's opening and closing at the same moments.
      */
     private void showMenuDialog(String title, MenuOption[] options, Runnable onBack) {
         List<MenuDialog.Option> rows = new ArrayList<>();
@@ -155,13 +160,18 @@ public class GameMenu {
         }
 
         int token = chain.opened();
-        game.showControllerBatteryLabel();
+        game.onGameMenuShown(this);
 
-        MenuDialog.show(game, title, 0, rows, onBack, () -> {
+        dialog = MenuDialog.show(game, title, 0, rows, onBack, () -> {
             if (chain.closes(token)) {
-                game.hideControllerBatteryLabel();
+                game.onGameMenuClosed();
             }
         });
+    }
+
+    /** Passes on a key from a pad whose keys Android does not know about. */
+    void pressKey(int keyCode) {
+        MenuDialog.pressKey(dialog, keyCode);
     }
 
     /**

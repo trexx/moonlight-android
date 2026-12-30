@@ -125,8 +125,8 @@ public final class GameMenuLayout {
      * bottom of the screen uses. The rows used to count pads by their position in the driver's
      * list, which disagreed with both whenever an Android-enumerated pad held a slot.
      *
-     * <p>Two cases fall back. A pad is numbered on its first input report, not before, so a
-     * paired pad nobody has touched has no number yet and is reported as
+     * <p>Two cases fall back. With several pads, each is numbered on its first input report, so a
+     * paired pad nobody has touched may have no number yet and is reported as
      * {@link #PAD_UNNUMBERED} for the row to say so - pressing anything on it numbers it. With
      * multi-controller off every pad is player 0, so player numbers would make every row
      * "Controller 1"; that mode keeps the positional count, which at least tells the rows apart.

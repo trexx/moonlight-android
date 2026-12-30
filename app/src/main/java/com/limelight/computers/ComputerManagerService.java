@@ -33,9 +33,9 @@ import org.xmlpull.v1.XmlPullParserException;
  * Background service that tracks every known host: reachability, pairing state and running app.
  *
  * <p>Each host gets its own polling thread. Within a poll, all of that host's candidate addresses
- * are tried in parallel and the first to answer wins, because a host saved with several addresses
- * is usually only reachable at one of them and trying them in sequence would mean waiting out a
- * timeout per address.
+ * are tried in parallel, because a host saved with several addresses is usually only reachable at one
+ * of them and trying them in sequence would mean waiting out a timeout per address. Which answer
+ * counts is up to {@link PollSelection}.
  *
  * <p>Polling frequency adapts: a host that has been offline for several polls is checked less
  * often, and app lists are refreshed on a slower cycle than server info.
@@ -437,115 +437,65 @@ public class ComputerManagerService extends Service {
         }
     }
 
-    private static class ParallelPollTuple {
-        public ComputerDetails.AddressTuple address;
-        public ComputerDetails existingDetails;
-
-        public boolean complete;
-        public Thread pollingThread;
-        public ComputerDetails returnedDetails;
-
-        public ParallelPollTuple(ComputerDetails.AddressTuple address, ComputerDetails existingDetails) {
-            this.address = address;
-            this.existingDetails = existingDetails;
-        }
-
-        public void interrupt() {
-            if (pollingThread != null) {
-                pollingThread.interrupt();
-            }
-        }
-    }
-
-    /** Starts one address's poll, skipping addresses already being tried in this round. */
-    private void startParallelPollThread(ParallelPollTuple tuple, HashSet<ComputerDetails.AddressTuple> uniqueAddresses) {
-        // Don't bother starting a polling thread for an address that doesn't exist
-        // or if the address has already been polled with an earlier tuple
-        if (tuple.address == null || !uniqueAddresses.add(tuple.address)) {
-            tuple.complete = true;
-            tuple.returnedDetails = null;
-            return;
-        }
-
-        tuple.pollingThread = new Thread() {
-            @Override
-            public void run() {
-                ComputerDetails details = tryPollIp(tuple.existingDetails, tuple.address);
-
-                synchronized (tuple) {
-                    tuple.complete = true; // Done
-                    tuple.returnedDetails = details; // Polling result
-
-                    tuple.notify();
-                }
-            }
-        };
-        tuple.pollingThread.setName("Parallel Poll - "+tuple.address+" - "+tuple.existingDetails.name);
-        tuple.pollingThread.start();
-    }
-
     /**
-     * Polls all of a host's addresses at once and returns the first success.
+     * Polls all of a host's addresses at once. See {@link PollSelection} for which answer counts.
      *
-     * @return details from whichever address answered first, or null if none did
+     * @return what the host answered, with the address it was reached at, or null if it was not
      */
     private ComputerDetails parallelPollPc(ComputerDetails details) throws InterruptedException {
-        ParallelPollTuple localInfo = new ParallelPollTuple(details.localAddress, details);
-        ParallelPollTuple manualInfo = new ParallelPollTuple(details.manualAddress, details);
-        ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
-
-        // These must be started in order of precedence for the deduplication algorithm
-        // to result in the correct behavior.
+        // In order of preference
+        ComputerDetails.AddressTuple[] addresses = {
+                details.localAddress, details.manualAddress, details.ipv6Address
+        };
+        var selection = new PollSelection(addresses.length);
+        ComputerDetails[] answers = new ComputerDetails[addresses.length];
+        Thread[] threads = new Thread[addresses.length];
         HashSet<ComputerDetails.AddressTuple> uniqueAddresses = new HashSet<>();
-        startParallelPollThread(localInfo, uniqueAddresses);
-        startParallelPollThread(manualInfo, uniqueAddresses);
-        startParallelPollThread(ipv6Info, uniqueAddresses);
 
         try {
-            // Check local first
-            synchronized (localInfo) {
-                while (!localInfo.complete) {
-                    localInfo.wait();
+            // Also guards the answers. The threads wait for it while the others are being started.
+            synchronized (selection) {
+                for (int i = 0; i < addresses.length; i++) {
+                    ComputerDetails.AddressTuple address = addresses[i];
+                    // One that does not exist, or is the same as an earlier one, needs no thread
+                    if (address == null || !uniqueAddresses.add(address)) {
+                        selection.onFinished(i, false, 0);
+                        continue;
+                    }
+
+                    final int index = i;
+                    threads[i] = new Thread(() -> {
+                        ComputerDetails answer = tryPollIp(details, address);
+                        synchronized (selection) {
+                            answers[index] = answer;
+                            selection.onFinished(index, answer != null, SystemClock.elapsedRealtime());
+                            selection.notify();
+                        }
+                    }, "Parallel Poll - "+address+" - "+details.name);
+                    threads[i].start();
                 }
 
-                if (localInfo.returnedDetails != null) {
-                    localInfo.returnedDetails.activeAddress = localInfo.address;
-                    return localInfo.returnedDetails;
-                }
-            }
-
-            // Now manual
-            synchronized (manualInfo) {
-                while (!manualInfo.complete) {
-                    manualInfo.wait();
+                int selected;
+                while ((selected = selection.select(SystemClock.elapsedRealtime())) == PollSelection.UNDECIDED) {
+                    selection.wait(selection.waitMs(SystemClock.elapsedRealtime()));
                 }
 
-                if (manualInfo.returnedDetails != null) {
-                    manualInfo.returnedDetails.activeAddress = manualInfo.address;
-                    return manualInfo.returnedDetails;
-                }
-            }
-
-            // Now global IPv6
-            synchronized (ipv6Info) {
-                while (!ipv6Info.complete) {
-                    ipv6Info.wait();
+                if (selected == PollSelection.NONE) {
+                    return null;
                 }
 
-                if (ipv6Info.returnedDetails != null) {
-                    ipv6Info.returnedDetails.activeAddress = ipv6Info.address;
-                    return ipv6Info.returnedDetails;
-                }
+                answers[selected].activeAddress = addresses[selected];
+                return answers[selected];
             }
         } finally {
             // Stop any further polling if we've found a working address or we've been
             // interrupted by an attempt to stop polling.
-            localInfo.interrupt();
-            manualInfo.interrupt();
-            ipv6Info.interrupt();
+            for (Thread thread : threads) {
+                if (thread != null) {
+                    thread.interrupt();
+                }
+            }
         }
-
-        return null;
     }
 
     private boolean pollComputer(ComputerDetails details) throws InterruptedException {

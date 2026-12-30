@@ -1,6 +1,7 @@
 package com.limelight.nvstream.jni;
 
 import java.nio.ByteBuffer;
+import java.util.function.IntConsumer;
 
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.av.audio.AudioRenderer;
@@ -148,9 +149,13 @@ public class MoonBridge {
 
     public static final byte LI_BATTERY_PERCENTAGE_UNKNOWN = (byte)0xFF;
 
+    /** The stage after the control connection comes up. Must match Limelight.h. */
+    public static final int STAGE_VIDEO_STREAM_START = 9;
+
     private static AudioRenderer audioRenderer;
     private static VideoDecoderRenderer videoRenderer;
     private static NvConnectionListener connectionListener;
+    private static IntConsumer stageHook;
 
     static {
         System.loadLibrary("moonlight-core");
@@ -329,6 +334,9 @@ public class MoonBridge {
 
     /** Callback from native: a connection stage has begun. */
     public static void bridgeClStageStarting(int stage) {
+        if (stageHook != null) {
+            stageHook.accept(stage);
+        }
         if (connectionListener != null) {
             connectionListener.stageStarting(getStageName(stage));
         }
@@ -407,11 +415,16 @@ public class MoonBridge {
     /**
      * Registers the sinks the native library will call back into. Must be called before
      * {@link #startConnection}.
+     *
+     * @param stageHook run with the number of each stage about to start, on the thread that called
+     *                  {@code startConnection()}
      */
-    public static void setupBridge(VideoDecoderRenderer videoRenderer, AudioRenderer audioRenderer, NvConnectionListener connectionListener) {
+    public static void setupBridge(VideoDecoderRenderer videoRenderer, AudioRenderer audioRenderer,
+                                   NvConnectionListener connectionListener, IntConsumer stageHook) {
         MoonBridge.videoRenderer = videoRenderer;
         MoonBridge.audioRenderer = audioRenderer;
         MoonBridge.connectionListener = connectionListener;
+        MoonBridge.stageHook = stageHook;
     }
 
     /** Clears the registered sinks so late callbacks can't reach a torn-down session. */
@@ -419,6 +432,7 @@ public class MoonBridge {
         MoonBridge.videoRenderer = null;
         MoonBridge.audioRenderer = null;
         MoonBridge.connectionListener = null;
+        MoonBridge.stageHook = null;
     }
 
     public static native int startConnection(String address, String appVersion, String gfeVersion,
@@ -471,11 +485,18 @@ public class MoonBridge {
 
     public static native void sendMouseHighResHScroll(short scrollAmount);
 
-    public static native void sendUtf8Text(String text);
+    /** @param text in UTF-8 */
+    public static native void sendUtf8Text(byte[] text);
 
     public static native String getStageName(int stage);
 
     public static native int getPendingAudioDuration();
+
+    /**
+     * @return moonlight-common-c's clock, which stamps a frame's receive and enqueue times. Those can
+     *         only be compared with this: its epoch is its own.
+     */
+    public static native long getMicroseconds();
 
 
     // Indices into the arrays returned by getRTPAudioStats()/getRTPVideoStats().

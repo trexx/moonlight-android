@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
@@ -62,7 +63,7 @@ import android.view.SurfaceHolder;
  *       rather than ramped reactively after frames have already been missed.</li>
  *   <li><b>Codec recovery.</b> Decoders die mid-stream, particularly on cheap TV boxes. Rather
  *       than dropping the connection, the three threads that touch the codec are quiesced, the
- *       codec is flushed, restarted or reset, and streaming resumes — see
+ *       codec is restarted, reset or created again, and streaming resumes — see
  *       {@link #doCodecRecoveryIfRequired(int)}.</li>
  * </ul>
  *
@@ -97,6 +98,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // reads it without the monitor, possibly after the control stream is already up. The array is
     // replaced, never modified, so a reader that takes the reference once sees one whole value.
     private volatile byte[] currentHdrMetadata;
+    // What this host announced last time, which the stream starts with. Null if unknown.
+    private byte[] expectedHdrMetadata;
+    // Restarts caused by an HDR change. Guarded by codecRecoveryMonitor.
+    private int hdrRestarts;
 
     // Input buffer currently being filled by submitDecodeUnit(), held across calls because one
     // frame can arrive as several decode units
@@ -118,8 +123,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int initialWidth, initialHeight;
     private int videoFormat;
     private SurfaceHolder renderTarget;
-    // Set on the UI thread, read by the decode and renderer threads to wind themselves down
+    // Set on the UI thread, or by a codec thread that gives up on the decoder, and read by the
+    // decode and renderer threads to wind themselves down
     private volatile boolean stopping;
+    // Debug builds only; see prepareForStop()
+    private volatile boolean streamSummaryLogged;
     private CrashListener crashListener;
     private boolean reportedCrash;
     // Crashes in previous sessions, used to progressively disable risky features
@@ -133,12 +141,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final Handler overlayHandler = new Handler(Looper.getMainLooper());
 
     // Codec recovery. Escalating strategies, tried in order of how much they disturb the stream:
-    // flush keeps the codec configured, restart stops and starts it, reset rebuilds it entirely.
-    private static final int CR_MAX_TRIES = 10;
+    // restart stops the codec and starts it again, reset rebuilds it entirely. A higher number
+    // replaces a lower one that is still pending.
+    //
+    // There is deliberately no flush. Nothing ever asked for one, and one project reports that
+    // flushing reboots similar Amlogic boxes.
+    //
+    // Read without a lock on the frame path, but only ever changed under codecRecoveryMonitor.
     private static final int CR_RECOVERY_TYPE_NONE = 0;
-    private static final int CR_RECOVERY_TYPE_FLUSH = 1;
-    private static final int CR_RECOVERY_TYPE_RESTART = 2;
-    private static final int CR_RECOVERY_TYPE_RESET = 3;
+    private static final int CR_RECOVERY_TYPE_RESTART = 1;
+    private static final int CR_RECOVERY_TYPE_RESET = 2;
     private final AtomicInteger codecRecoveryType = new AtomicInteger(CR_RECOVERY_TYPE_NONE);
     private final Object codecRecoveryMonitor = new Object();
 
@@ -149,7 +161,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int CR_FLAG_CHOREOGRAPHER = 0x4;
     private static final int CR_FLAG_ALL = CR_FLAG_INPUT_THREAD | CR_FLAG_RENDER_THREAD | CR_FLAG_CHOREOGRAPHER;
     private int codecRecoveryThreadQuiescedFlags = 0;
-    private int codecRecoveryAttempts = 0;
+    // Guarded by codecRecoveryMonitor
+    private final RecoveryBudget recoveryBudget = new RecoveryBudget();
 
     private MediaFormat inputFormat;
     private MediaFormat outputFormat;
@@ -189,8 +202,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private long minPresentIntervalNanos;
     private volatile Display vsyncDisplay;
     private volatile int rendererTid;
-    private PerformanceHintManager.Session perfHintSession;
+    // Created on the submit thread at the first IDR, closed on the presenting thread when its
+    // loop ends, read on both: volatile, and every reader copies it to a local first.
+    private volatile PerformanceHintManager.Session perfHintSession;
+    // Submit thread only. Set once the session has been created or refused, so the attempt is not
+    // repeated per IDR.
+    private boolean perfHintSessionAttempted;
     private long targetFrameTimeNanos;
+    // System.nanoTime() at the most recent startPicData(), written on the submit thread and read
+    // on the presenting thread, so the duration reported to ADPF spans the frame's whole journey
+    // through this process - submit, codec and release - rather than the release call alone.
+    // Only written while a session exists, so API 30 pays a null check and nothing else. Zero
+    // until the first frame after the session is created: the IDR that creates it has already
+    // passed the write. Both report sites skip a zero, which would otherwise tell the governor
+    // that one frame took as long as the box has been up.
+    private volatile long lastSubmitNanos;
     private PreferenceConfiguration prefs;
 
     // Decoded frames waiting for a vsync to present on, in balanced pacing mode only. Bounded at
@@ -211,7 +237,26 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int numPpsIn;
     private int numVpsIn;
     private int numFramesIn;
-    private int numFramesOut;
+    // Written by the renderer thread alone, which is why ++ on a volatile is safe here. Volatile
+    // because the submit thread reads it once per frame to see whether the decoder still answers.
+    private volatile int numFramesOut;
+
+    // The input buffer size asked of the codec after a frame did not fit, or 0 to leave it to the
+    // codec. Written by the submit thread and read during a recovery it has joined.
+    private int requestedInputSize;
+    private int oversizedFrames;
+
+    // The largest input buffer use so far, and the smallest buffer it had to fit in. Submit thread
+    // only.
+    private int largestInputSize;
+    private int smallestInputCapacity = Integer.MAX_VALUE;
+
+    // How often the decoder had no input buffer free right after taking a frame, so the next frame
+    // had to ask again. Submit thread only.
+    private int numPrefetchMisses;
+
+    // Submit thread only
+    private final DecoderStallDetector stallDetector = new DecoderStallDetector();
 
     // Debug-only accounting for the copy-free picture data path, reported by buildStreamSummary().
     //
@@ -486,9 +531,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             refFrameInvalidationAvc = MediaCodecHelper.decoderSupportsRefFrameInvalidationAvc(avcDecoder.getName(), prefs.height);
             avcOptimalSlicesPerFrame = MediaCodecHelper.getDecoderOptimalSlicesPerFrame(avcDecoder.getName());
 
-            if (directSubmit) {
-                LimeLog.info("Decoder "+avcDecoder.getName()+" will use direct submit");
-            }
+            LimeLog.info("Decoder "+avcDecoder.getName()+(directSubmit ?
+                    " will use direct submit" : " will be fed from its own thread"));
             if (refFrameInvalidationAvc) {
                 LimeLog.info("Decoder "+avcDecoder.getName()+" will use reference frame invalidation for AVC");
             }
@@ -698,6 +742,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             format.removeKey(MediaFormat.KEY_HDR_STATIC_INFO);
         }
 
+        // Set here rather than on the format when it is built, so that it also survives a recovery
+        // that recreates the codec from scratch
+        if (requestedInputSize != 0) {
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, requestedInputSize);
+        }
+
         LimeLog.info("Configuring with format: "+format);
 
         videoDecoder.configure(format, renderTarget.getSurface(), null, 0);
@@ -747,7 +797,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         } catch (IOException e) {
             e.printStackTrace();
             if (throwOnCodecError) {
-                throw new RuntimeException(e);
+                // The recovery that asked for this handles IllegalStateException, and nothing else
+                // that could carry this one
+                throw new IllegalStateException(e);
             }
         } finally {
             if (!configured && videoDecoder != null) {
@@ -890,6 +942,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // PTS comes from matters on the Shield.
         this.monotonicPts = PresentationTimestamps.useMonotonicClock(prefs.framePacing);
 
+        // The host may have picked a format without HDR. The control stream is already up, so leave
+        // the metadata alone if the host has announced its own by now.
+        if ((format & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+            synchronized (codecRecoveryMonitor) {
+                if (currentHdrMetadata == expectedHdrMetadata) {
+                    currentHdrMetadata = null;
+                }
+            }
+        }
+
         return initializeDecoder(false);
     }
 
@@ -900,7 +962,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * <p>{@link MediaCodec} cannot be recovered while other threads are inside it, so recovery is
      * a barrier: each thread marks itself quiesced here and blocks, and whichever thread is last
      * in performs the recovery on everyone's behalf before waking the others. Recovery escalates
-     * — flush, restart, reset, and finally recreating the decoder from scratch — with each step
+     * — restart, reset, and finally recreating the decoder from scratch — with each step
      * falling through to the next if it throws.
      *
      * <p>Deliberately does not check {@code stopping}: bailing out mid-barrier would leave the
@@ -952,25 +1014,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 nextInputBufferIndex = -1;
                 outputBufferQueue.clear();
 
-                // If we just need a flush, do so now with all threads quiesced.
-                if (codecRecoveryType.get() == CR_RECOVERY_TYPE_FLUSH) {
-                    LimeLog.warning("Flushing decoder");
-                    try {
-                        videoDecoder.flush();
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
-                    } catch (IllegalStateException e) {
-                        e.printStackTrace();
-
-                        // Something went wrong during the restart, let's use a bigger hammer
-                        // and try a reset instead.
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_RESTART);
-                    }
-                }
-
-                // We don't count flushes as codec recovery attempts
+                // NONE if prepareForStop() called the recovery off while this thread was on its way
+                // here. The other threads still have to be woken.
                 if (codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE) {
-                    codecRecoveryAttempts++;
-                    LimeLog.info("Codec recovery attempt: "+codecRecoveryAttempts);
+                    LimeLog.info("Codec recovery attempt: "+
+                            recoveryBudget.spend(SystemClock.uptimeMillis()));
                 }
 
                 // For "recoverable" exceptions, we can just stop, reconfigure, and restart.
@@ -981,11 +1029,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         configureAndStartDecoder(configuredFormat);
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         e.printStackTrace();
 
@@ -1004,11 +1048,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         configureAndStartDecoder(configuredFormat);
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         e.printStackTrace();
 
@@ -1030,11 +1070,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         }
                         codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
                     } catch (IllegalArgumentException e) {
-                        e.printStackTrace();
-
-                        // Our Surface is probably invalid, so just stop
-                        stopping = true;
-                        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+                        abandonDecoder(e);
                     } catch (IllegalStateException e) {
                         // If we failed to recover after all of these attempts, just crash
                         if (!reportedCrash) {
@@ -1079,11 +1115,115 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     /**
+     * Restarts the codec with input buffers that a frame of this size fits in. The frame itself is
+     * lost, and the caller must request an IDR frame.
+     *
+     * <p>This used to crash the app. It still does if the codec was already asked for enough and gave
+     * too little, because then no keyframe will ever fit.
+     *
+     * @param inputSize bytes the frame takes up, including any parameter sets written before it
+     */
+    private void restartWithLargerInputBuffers(int inputSize) {
+        int newSize = InputBufferSizing.nextRequest(inputSize, requestedInputSize);
+        if (newSize == InputBufferSizing.GIVE_UP) {
+            IllegalArgumentException exception = new IllegalArgumentException(
+                    "Frame of "+inputSize+" bytes too large for input buffer "+nextInputBuffer.limit()+
+                    ", requested "+requestedInputSize);
+            if (!reportedCrash) {
+                reportedCrash = true;
+                crashListener.notifyCrash(exception);
+            }
+            throw new RendererException(this, exception);
+        }
+
+        LimeLog.warning("Frame of "+inputSize+" bytes does not fit the decoder's "+
+                nextInputBuffer.limit()+" byte input buffer; restarting with "+newSize);
+        oversizedFrames++;
+        requestedInputSize = newSize;
+
+        // A recovery that is already pending will use the new size too
+        raiseCodecRecovery(CR_RECOVERY_TYPE_RESTART);
+        doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
+    }
+
+    /**
+     * Gives up on the decoder because it cannot be configured on our Surface any more.
+     *
+     * <p>Usually that is because the Surface is gone and the user is leaving, which ends the stream
+     * by itself. When it is not, nothing would: the connection stays up and every frame after this
+     * one is accepted and dropped, so the last picture would stay on screen until the user quit.
+     * {@code Game} is therefore told, and it can tell the two cases apart.
+     *
+     * <p>Called from {@link #doCodecRecovery} with every codec thread quiesced. {@link #videoDecoder}
+     * may be null afterwards.
+     */
+    private void abandonDecoder(IllegalArgumentException e) {
+        e.printStackTrace();
+
+        boolean alreadyStopping = stopping;
+        stopping = true;
+        codecRecoveryType.set(CR_RECOVERY_TYPE_NONE);
+
+        if (!alreadyStopping) {
+            LimeLog.severe("Giving up on the decoder: it cannot be configured on this surface");
+            crashListener.notifyDecoderGaveUp();
+        }
+    }
+
+    /**
+     * Asks for a recovery, which runs once every codec thread has reached
+     * {@link #doCodecRecoveryIfRequired}. Does nothing if one at least as thorough is pending.
+     *
+     * <p>Takes the lock that {@link #prepareForStop} clears the request under, and looks at
+     * {@code stopping} again while holding it. Without that a request could slip in after the
+     * clearing, when some of the codec threads have already exited. The others would then wait for
+     * them for good, and leaving the stream would hang.
+     *
+     * @return false if the stream is being stopped, so there will be no recovery
+     */
+    private boolean raiseCodecRecovery(int type) {
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                return false;
+            }
+            if (codecRecoveryType.get() < type) {
+                codecRecoveryType.set(type);
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Asks for a recovery after an error, unless there have been too many.
+     *
+     * @return true if the exception needs no further handling: a recovery is pending, or the stream
+     *         is being stopped and it no longer matters
+     */
+    private boolean requestCodecRecovery(int type, IllegalStateException e) {
+        synchronized (codecRecoveryMonitor) {
+            if (stopping) {
+                return true;
+            }
+            if (recoveryBudget.isSpent(SystemClock.uptimeMillis())) {
+                return false;
+            }
+
+            LimeLog.warning(type == CR_RECOVERY_TYPE_RESTART ?
+                    "Decoder requires a restart" : "Decoder requires a reset");
+            e.printStackTrace();
+
+            // An error from when the budget was spent has turned out not to be the end. Left in place
+            // it would be reported for a later one, and keep the hang check in fetchNextInputBuffer()
+            // from ever failing.
+            initialException = null;
+            return raiseCodecRecovery(type);
+        }
+    }
+
+    /**
      * Classifies a codec exception and schedules recovery if it looks survivable.
      *
-     * <p>Recovery is capped at {@link #CR_MAX_TRIES}, past which the exception is treated as
-     * fatal — a codec that has failed ten times is not going to start working, and retrying
-     * forever would leave the user watching a frozen frame instead of an error.
+     * <p>Recovery is capped by {@link RecoveryBudget}, past which the exception is treated as fatal.
      *
      * @return true if the exception was transient and the caller should simply carry on
      */
@@ -1105,69 +1245,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
             LimeLog.severe(codecExc.getDiagnosticInfo());
 
-            // We can attempt a recovery or reset at this stage to try to start decoding again
-            if (codecRecoveryAttempts < CR_MAX_TRIES) {
-                // If the exception is non-recoverable or we already require a reset, perform a reset.
-                // If we have no prior unrecoverable failure, we will try a restart instead.
-                if (codecExc.isRecoverable()) {
-                    if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                        LimeLog.info("Decoder requires restart for recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART)) {
-                        LimeLog.info("Decoder flush promoted to restart for recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET && codecRecoveryType.get() != CR_RECOVERY_TYPE_RESTART) {
-                        throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                    }
-                }
-                else if (!codecExc.isRecoverable()) {
-                    if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder requires reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder flush promoted to reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_RESTART, CR_RECOVERY_TYPE_RESET)) {
-                        LimeLog.info("Decoder restart promoted to reset for non-recoverable CodecException");
-                        e.printStackTrace();
-                    }
-                    else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET) {
-                        throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                    }
-                }
-
+            // A recoverable exception needs a restart. Anything else needs the codec rebuilt.
+            if (requestCodecRecovery(codecExc.isRecoverable() ?
+                    CR_RECOVERY_TYPE_RESTART : CR_RECOVERY_TYPE_RESET, e)) {
                 // The recovery will take place when all threads reach doCodecRecoveryIfRequired().
                 return false;
             }
         }
-        else {
+        else if (requestCodecRecovery(CR_RECOVERY_TYPE_RESET, e)) {
             // IllegalStateException was primarily used prior to the introduction of CodecException.
             // Recovery from this requires a full decoder reset.
             //
             // NB: CodecException is an IllegalStateException, so we must check for it first.
-            if (codecRecoveryAttempts < CR_MAX_TRIES) {
-                if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder requires reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder flush promoted to reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_RESTART, CR_RECOVERY_TYPE_RESET)) {
-                    LimeLog.info("Decoder restart promoted to reset for IllegalStateException");
-                    e.printStackTrace();
-                }
-                else if (codecRecoveryType.get() != CR_RECOVERY_TYPE_RESET) {
-                    throw new IllegalStateException("Unexpected codec recovery type: " + codecRecoveryType.get());
-                }
-
-                return false;
-            }
+            return false;
         }
 
         // Only throw if we're not in the middle of codec recovery
@@ -1234,9 +1324,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private void doFrameInternal(long frameTimeNanos) {
 
-        // Only read the clock when there's a hint session to report to, so devices without
-        // ADPF (the Shield, on Android 11) pay nothing for this.
-        long workStartNanos = (perfHintSession != null) ? System.nanoTime() : 0;
+        // Start of the window reported to ADPF, if a frame is presented below: when the most
+        // recent frame was handed to the submit thread. A volatile read, no clock.
+        long submitNanos = lastSubmitNanos;
+        boolean presented = false;
 
         // Queried per frame on purpose: see startChoreographerThread(). getDisplay() can
         // return null where the old getDefaultDisplay() could not, so tolerate that.
@@ -1279,6 +1370,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
                     activeWindowVideoStats.totalFramesRendered++;
+                    presented = true;
                 } catch (IllegalStateException ignored) {
                     try {
                         // Try to avoid leaking the output buffer by releasing it without rendering
@@ -1296,17 +1388,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // be required even if the codec died before giving any output.
         doCodecRecoveryIfRequired(CR_FLAG_CHOREOGRAPHER);
 
-        // Tell the scheduler how long this frame actually took, so it can size clocks to our
-        // deadline. Reported before requesting the next callback so it reflects render work
-        // only. A non-positive duration is rejected by the API, so floor it at 1 ns.
+        // Tell the scheduler how long this frame took from submit to release, so it can size
+        // clocks to our deadline. Only when a frame was actually presented: a vsync that found
+        // the ring empty would otherwise report an ever-growing duration and ask for clocks the
+        // stream does not need. A non-positive duration is rejected by the API, so floor it at 1.
         //
         // The SDK_INT check is redundant at runtime - createPerformanceHintSession() returns early
         // below API 31, so a non-null session already implies the API level - but it is NOT dead
         // code and must stay. Lint's NewApi rule cannot infer the API level from the null check
         // and fails the release build without it, which is what CI gates on.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && perfHintSession != null) {
-            long workDurationNanos = System.nanoTime() - workStartNanos;
-            perfHintSession.reportActualWorkDuration(Math.max(1, workDurationNanos));
+        PerformanceHintManager.Session session = perfHintSession;
+        if (presented && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && session != null &&
+                submitNanos != 0) {
+            session.reportActualWorkDuration(Math.max(1, System.nanoTime() - submitNanos));
         }
 
         // Request another callback for next frame
@@ -1318,13 +1412,22 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * path, telling the scheduler our per-frame deadline so it holds clocks there instead of
      * ramping reactively.
      *
-     * Called from whichever thread does the presenting: the Choreographer thread in BALANCED
-     * pacing, the renderer thread in every other mode. Process.myTid() therefore identifies
-     * the caller, and the renderer TID is folded in when they differ.
+     * Called once from the submit thread - moonlight-common-c's receive thread with direct submit,
+     * or its decoder thread without - at the first IDR, by which point the renderer thread has
+     * published its TID. The receive thread is the one that decrypts, recovers lost packets and puts
+     * the frames together, so it has to be in the session either way. Without direct submit it never
+     * calls into Java, and is looked up by its name, which costs a few milliseconds once.
      *
-     * PerformanceHintManager is API 31, so this benefits the Homatics Box R 4K (Android 14)
-     * and does nothing on the Shield TV (Android 11). Failure is non-fatal: the session
-     * simply stays null and both report sites skip the clock read entirely.
+     * The session used to be created from the presenting thread and cover that thread alone, with the
+     * reported window spanning only the release call: a few hundred microseconds against a 16.7 ms
+     * target, so every frame told the governor the app was idle and the heavy thread was not in the
+     * session at all. Now the session holds the receive and submit threads, the renderer thread and,
+     * in BALANCED pacing, the Choreographer thread, and the window runs from submit to release (see
+     * lastSubmitNanos).
+     *
+     * PerformanceHintManager is API 31, so this does nothing on an Android 11 box such as the
+     * Shield TV. Failure is non-fatal: the session simply stays null and both report sites skip
+     * the clock read entirely.
      */
     private void createPerformanceHintSession() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -1336,29 +1439,47 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return;
         }
 
-        // Include the renderer thread if it has published its TID and isn't us. When called
-        // from the renderer thread itself these are the same TID, and passing a duplicate
-        // would be rejected.
-        int selfTid = Process.myTid();
-        int rTid = rendererTid;
-        int[] tids = (rTid != 0 && rTid != selfTid)
-                ? new int[] { selfTid, rTid }
-                : new int[] { selfTid };
+        // Duplicates are rejected by the API, hence distinct(). getThreadId() is -1
+        // until the Choreographer thread has run, and one bad TID would cost the whole session.
+        int submitTid = Process.myTid();
+        int receiveTid = ThreadLookup.find(ThreadLookup.OWN_THREADS, "VideoRecv");
+        int choreographerTid = choreographerHandlerThread != null ? choreographerHandlerThread.getThreadId() : 0;
+        int[] tids = IntStream.of(submitTid, receiveTid, rendererTid, choreographerTid)
+                .filter(tid -> tid > 0)
+                .distinct()
+                .toArray();
 
         // Target one stream frame interval. refreshRate here is the *stream* frame rate
         // passed to setup(), not the display's.
         targetFrameTimeNanos = 1000000000L / refreshRate;
 
         try {
-            perfHintSession = hintManager.createHintSession(tids, targetFrameTimeNanos);
-            if (perfHintSession != null) {
+            PerformanceHintManager.Session session = hintManager.createHintSession(tids, targetFrameTimeNanos);
+            if (session != null) {
                 LimeLog.info("Created ADPF hint session with target " +
                         (targetFrameTimeNanos / 1000000.0) + " ms for " + tids.length + " threads");
             }
+            perfHintSession = session;
         } catch (Exception e) {
             // Device may not implement the hint API even on a supported API level
             LimeLog.warning("Unable to create ADPF hint session: " + e.getMessage());
             perfHintSession = null;
+        }
+    }
+
+    /**
+     * Closes the hint session, on the thread that reports to it, once that thread has stopped
+     * reporting. Closing it from the UI thread in {@link #prepareForStop} raced the report sites:
+     * a frame thread past its null check could call into a session whose native handle had just
+     * been freed.
+     */
+    private void closePerfHintSession() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PerformanceHintManager.Session session = perfHintSession;
+            perfHintSession = null;
+            if (session != null) {
+                session.close();
+            }
         }
     }
 
@@ -1400,7 +1521,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         choreographerHandler.post(new Runnable() {
             @Override
             public void run() {
-                createPerformanceHintSession();
                 choreographer = Choreographer.getInstance();
                 choreographer.postFrameCallback(MediaCodecDecoderRenderer.this);
             }
@@ -1441,25 +1561,17 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS ||
                         prefs.framePacing == PreferenceConfiguration.FRAME_PACING_CAP_FPS;
 
-                // In every pacing mode except BALANCED this thread does the presenting, so
-                // the hint session has to be created here. It used to be created only from
-                // startChoreographerThread(), which returns early unless pacing is BALANCED -
-                // meaning ADPF was dead code under the default 'latency' pacing.
-                if (!balancedPacing) {
-                    createPerformanceHintSession();
-                }
-
                 BufferInfo info = new BufferInfo();
                 while (!stopping) {
                     try {
                         // Try to output a frame
                         int outIndex = videoDecoder.dequeueOutputBuffer(info, 50000);
                         if (outIndex >= 0) {
-                            // Time the drain-and-present cycle for ADPF. Only read the clock
-                            // when there is a session to report to, so devices without ADPF
-                            // pay nothing. The dequeue above is excluded deliberately: it
-                            // blocks waiting for the decoder and is not our work.
-                            long workStartNanos = (perfHintSession != null) ? System.nanoTime() : 0;
+                            // Start of the window reported to ADPF: when the most recent frame
+                            // was handed to us. With one frame in flight that is this frame; with
+                            // two it is the newer one and the report runs short, which errs on the
+                            // side of not asking for clocks. A volatile read, no clock.
+                            long submitNanos = lastSubmitNanos;
 
                             long presentationTimeUs = info.presentationTimeUs;
                             int lastIndex = outIndex;
@@ -1521,10 +1633,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 activeWindowVideoStats.totalFramesRendered++;
 
                                 // Redundant at runtime but required by lint's NewApi rule - see
-                                // the matching report in doFrame().
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && perfHintSession != null) {
-                                    perfHintSession.reportActualWorkDuration(
-                                            Math.max(1, System.nanoTime() - workStartNanos));
+                                // the matching report in doFrame(). Copied to a local because the
+                                // field is cleared by closePerfHintSession() below.
+                                PerformanceHintManager.Session session = perfHintSession;
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && session != null &&
+                                        submitNanos != 0) {
+                                    session.reportActualWorkDuration(
+                                            Math.max(1, System.nanoTime() - submitNanos));
                                 }
                             }
                             else {
@@ -1635,6 +1750,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     } finally {
                         doCodecRecoveryIfRequired(CR_FLAG_RENDER_THREAD);
                     }
+                }
+
+                // This thread is the one reporting to the session in every mode but BALANCED,
+                // where the Choreographer thread closes it instead; see prepareForStop().
+                if (!balancedPacing) {
+                    closePerfHintSession();
                 }
             }
         };
@@ -1748,10 +1869,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private final long[] decodeStartRecvUs =
             BuildConfig.DEBUG ? new long[DECODE_START_SLOTS] : null;
 
-    // Receive-to-enqueue time for the frame currently being submitted, carried from
-    // updateFrameCounters() to recordDecodeStart() so the two halves of a frame's latency can be
-    // joined into one end-to-end sample. Both run on the submit thread for a given frame.
-    private long pendingRecvToEnqueueUs = -1;
+    // When the frame currently being submitted was received and enqueued, on moonlight-common-c's
+    // clock. Carried from updateFrameCounters() to recordDecodeStart(), which measures how long the
+    // frame took from there to the decoder, so that the end-to-end sample has no gap: with a decoder
+    // thread of common-c's own there is a queue in between, and on every box there can be a wait for an
+    // input buffer. Both run on the submit thread for a given frame. The first is -1 without a frame.
+    private long pendingReceiveTimeUs = -1;
+    private long pendingEnqueueTimeUs;
 
     // Debug-only percentile histograms. A session mean cannot tell a stream where every frame
     // takes 5 ms from one where most take 2 ms and a few take 60, and four identical 90-second
@@ -1759,6 +1883,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // finding.
     private final LatencyHistogram recvToEnqueueHist =
             BuildConfig.DEBUG ? new LatencyHistogram("Receive to enqueue") : null;
+    private final LatencyHistogram enqueueToDecoderHist =
+            BuildConfig.DEBUG ? new LatencyHistogram("Enqueue to decoder") : null;
     private final LatencyHistogram decoderHist =
             BuildConfig.DEBUG ? new LatencyHistogram("Decoder") : null;
     private final LatencyHistogram endToEndHist =
@@ -1842,7 +1968,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         decodeStartPtsUs[decodeStartPos] = timestampUs;
         decodeStartUptimeMs[decodeStartPos] = SystemClock.uptimeMillis();
         decodeStartNanos[decodeStartPos] = System.nanoTime();
-        decodeStartRecvUs[decodeStartPos] = pendingRecvToEnqueueUs;
+        if (pendingReceiveTimeUs >= 0) {
+            long nowUs = MoonBridge.getMicroseconds();
+            enqueueToDecoderHist.record(nowUs - pendingEnqueueTimeUs);
+            decodeStartRecvUs[decodeStartPos] = nowUs - pendingReceiveTimeUs;
+            // Parameter sets come through here too, ahead of their frame, and have no times
+            pendingReceiveTimeUs = -1;
+        }
+        else {
+            decodeStartRecvUs[decodeStartPos] = -1;
+        }
         decodeStartPos = (decodeStartPos + 1) % DECODE_START_SLOTS;
     }
 
@@ -1851,21 +1986,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private long streamStartUptimeMs;
 
     // Set by takeDecodeStartDelta() when it matches a slot, so the caller can pair the decoder
-    // time it just measured with that frame's receive-to-enqueue time. Single-threaded with
+    // time it just measured with that frame's time from receive to decoder. Single-threaded with
     // respect to the output loop, which is the only reader.
     private long lastMatchedRecvUs = -1;
     private long lastMatchedDecoderUs = -1;
 
     /**
      * @return milliseconds the decoder held this frame, or -1 if its submit time is no longer
-     *         known - which happens after a flush, or if the decoder buffers more frames than
+     *         known - which happens after a recovery, or if the decoder buffers more frames than
      *         there are slots. Callers treat -1 as "no sample", so it is simply not counted.
      */
     private long takeDecodeStartDelta(long timestampUs) {
         for (int i = 0; i < DECODE_START_SLOTS; i++) {
             if (decodeStartPtsUs[i] == timestampUs) {
                 // Clear the slot so a stale entry can't match a later frame that happens to
-                // reuse the timestamp after a flush resets the sequence.
+                // reuse the timestamp after a recovery resets the sequence.
                 decodeStartPtsUs[i] = -1;
                 lastMatchedDecoderUs = (System.nanoTime() - decodeStartNanos[i]) / 1000;
                 lastMatchedRecvUs = decodeStartRecvUs[i];
@@ -1886,15 +2021,25 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * genuine hang spun here forever and was never reported — the report could only fire once
      * the user gave up and quit, by which time it was indistinguishable from ordinary shutdown.
      *
-     * @return true if {@link #nextInputBuffer} is ready to be filled
+     * <p>A codec recovery that another thread has asked for comes first, both before a buffer is
+     * handed out and while waiting for one. That thread is already parked, so this one has to join
+     * it before anything can move again.
+     *
+     * @return true if {@link #nextInputBuffer} is ready to be filled. False means the caller must
+     *         request an IDR frame.
      */
     private boolean fetchNextInputBuffer() {
         long startTime;
         boolean codecRecovered;
 
         if (nextInputBuffer != null) {
-            // We already have an input buffer
-            return true;
+            // We already have an input buffer, taken by prefetchInputBuffer() after the last frame. The decoder
+            // may have failed since then, and usually it is the renderer thread that finds out. A
+            // codec that fails can release its buffers on the spot, and native writes picture data
+            // through a raw pointer, so handing this one out would mean writing to freed memory.
+            // Recover first, which also drops the buffer. In the usual case this is one volatile
+            // read.
+            return !doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
         }
 
         startTime = SystemClock.uptimeMillis();
@@ -1913,7 +2058,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // already blocked 10 ms inside dequeueInputBuffer(), so the clock read costs
             // nothing measurable and never runs at all in the steady state - the common case
             // returns on the first call.
-            while (nextInputBufferIndex < 0 && !stopping) {
+            //
+            // Also given up as soon as a recovery is pending. The renderer thread is then parked
+            // until this thread joins it, so it returns no output buffers, and a decoder that needs
+            // one back before it accepts more input would keep us here for the whole threshold.
+            while (nextInputBufferIndex < 0 && !stopping &&
+                    codecRecoveryType.get() == CR_RECOVERY_TYPE_NONE) {
                 nextInputBufferIndex = videoDecoder.dequeueInputBuffer(10000);
 
                 if (nextInputBufferIndex < 0 &&
@@ -1922,18 +2072,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
             }
 
-            // Get the backing ByteBuffer for the input buffer index
-            if (nextInputBufferIndex >= 0) {
-                // Using the new getInputBuffer() API on Lollipop allows
-                // the framework to do some performance optimizations for us
-                nextInputBuffer = videoDecoder.getInputBuffer(nextInputBufferIndex);
-                if (nextInputBuffer == null) {
-                    // According to the Android docs, getInputBuffer() can return null "if the
-                    // index is not a dequeued input buffer". I don't think this ever should
-                    // happen but if it does, let's try to get a new input buffer next time.
-                    nextInputBufferIndex = -1;
-                }
-            }
+            resolveNextInputBuffer();
         } catch (IllegalStateException e) {
             handleDecoderException(e);
             return false;
@@ -1984,6 +2123,52 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return true;
     }
 
+    /** Gets the memory behind {@link #nextInputBufferIndex}, if there is one. */
+    private void resolveNextInputBuffer() {
+        if (nextInputBufferIndex >= 0) {
+            nextInputBuffer = videoDecoder.getInputBuffer(nextInputBufferIndex);
+            if (nextInputBuffer == null) {
+                // According to the Android docs, getInputBuffer() can return null "if the
+                // index is not a dequeued input buffer". I don't think this ever should
+                // happen but if it does, let's try to get a new input buffer next time.
+                nextInputBufferIndex = -1;
+            }
+        }
+    }
+
+    /**
+     * Takes the buffer for the next frame if the decoder has one free, so that frame does not have
+     * to ask. Never waits: no frame needs the buffer yet.
+     *
+     * <p>It used to wait, for up to {@link #DECODER_HANG_THRESHOLD_MS}. Under direct submit this is
+     * the thread that reads video packets from the socket, so while a busy decoder kept it here the
+     * socket's buffer filled up and the kernel threw packets away. A decoder that was only slow for
+     * a moment then looked like a bad network. Now the next frame waits for its buffer in
+     * {@link #fetchNextInputBuffer}, and only once all of it has arrived.
+     *
+     * @return false if a codec recovery ran or is needed, so the caller must request an IDR frame.
+     *         Having no buffer yet is not a failure.
+     */
+    private boolean prefetchInputBuffer() {
+        boolean codecRecovered;
+
+        try {
+            nextInputBufferIndex = videoDecoder.dequeueInputBuffer(0);
+            resolveNextInputBuffer();
+
+            if (nextInputBuffer == null) {
+                numPrefetchMisses++;
+            }
+        } catch (IllegalStateException e) {
+            handleDecoderException(e);
+            return false;
+        } finally {
+            codecRecovered = doCodecRecoveryIfRequired(CR_FLAG_INPUT_THREAD);
+        }
+
+        return !codecRecovered;
+    }
+
     /** {@inheritDoc} Starts the presentation threads; the codec itself is already running. */
     @Override
     public void start() {
@@ -2001,12 +2186,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      */
     // !!! May be called even if setup()/start() fails !!!
     public void prepareForStop() {
-        // stop() calls this again unconditionally, so the debug summary below has to know whether
-        // this is the first pass
-        boolean alreadyStopping = stopping;
-
         // Let the decoding code know to ignore codec exceptions now
         stopping = true;
+
+        // Overlay updates still waiting for the main thread must not run once the connection is gone
+        overlayHandler.removeCallbacksAndMessages(null);
 
         // Halt the rendering thread
         if (rendererThread != null) {
@@ -2019,21 +2203,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             codecRecoveryMonitor.notifyAll();
         }
 
-        // Close the ADPF hint session before the threads it references go away. This happens
-        // here rather than on the Choreographer looper because that looper only exists in
-        // BALANCED pacing; in every other mode the session belongs to the renderer thread.
-        // Both report sites null-check and 'stopping' is already set above, so they will not
-        // touch the session after this point.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && perfHintSession != null) {
-            perfHintSession.close();
-            perfHintSession = null;
-        }
-
         // Post a quit message to the Choreographer looper (if we have one)
         if (choreographerHandler != null) {
             choreographerHandler.post(new Runnable() {
                 @Override
                 public void run() {
+                    // In BALANCED pacing this thread is the one reporting to the ADPF session,
+                    // so it closes it, after its last doFrame() and before its own exit. The
+                    // renderer thread does the same in every other mode.
+                    closePerfHintSession();
+
                     // Don't allow any further messages to be queued
                     choreographerHandlerThread.quit();
 
@@ -2053,7 +2232,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // it, but that is a guarantee about the toolchain rather than about this rule. warning() is
         // preserved by that file on purpose, so it survives either way. This is the one build that
         // can emit this line; it is not worth making it depend on a shrinker detail.
-        if (BuildConfig.DEBUG && !alreadyStopping) {
+        //
+        // Once, because stop() calls this method again unconditionally. That has a flag of its own
+        // rather than going by 'stopping', which abandonDecoder() sets before this has ever run.
+        if (BuildConfig.DEBUG && !streamSummaryLogged) {
+            streamSummaryLogged = true;
             LimeLog.warning("Stream summary:"+RendererException.DELIMITER+buildStreamSummary(this));
         }
     }
@@ -2099,7 +2282,22 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     /** {@inheritDoc} Releases the codec. Only safe once {@link #stop()} has joined the threads. */
     @Override
     public void cleanup() {
-        videoDecoder.release();
+        // Null if recovery had to replace the decoder and could not; see abandonDecoder()
+        if (videoDecoder != null) {
+            videoDecoder.release();
+        }
+    }
+
+    /**
+     * Starts the stream with the HDR metadata this host announced last time. If it announces the same
+     * again, {@link #setHdrMode} has nothing to do and the restart at the start of every HDR stream is
+     * gone. Call before the connection starts, and only for a stream that may be HDR.
+     *
+     * @param hdrMetadata see {@link HdrMetadataMemory#expected()}
+     */
+    public void setExpectedHdrMetadata(byte[] hdrMetadata) {
+        expectedHdrMetadata = hdrMetadata;
+        currentHdrMetadata = hdrMetadata;
     }
 
     /**
@@ -2107,7 +2305,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      *
      * <p>The mastering metadata is part of the codec configuration, so a change means restarting
      * the codec. The early returns matter: HDR mode is re-announced routinely, and restarting on
-     * every announcement would drop frames for no reason.
+     * every announcement would drop frames for no reason. The first announcement of a stream is
+     * usually no change either; see {@link #setExpectedHdrMetadata}.
      *
      * @param hdrMetadata CTA-861.3 mastering display metadata, or null when HDR is off
      */
@@ -2137,13 +2336,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // pick up the HDR metadata change. This will happen on the next input
             // or output buffer.
 
-            // HACK: Reset codec recovery attempt counter, since this is an expected "recovery"
-            codecRecoveryAttempts = 0;
+            // An expected "recovery", which must not count against the ones errors may need
+            recoveryBudget.reset();
+            hdrRestarts++;
 
-            // Promote None/Flush to Restart and leave Reset alone
-            if (!codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_NONE, CR_RECOVERY_TYPE_RESTART)) {
-                codecRecoveryType.compareAndSet(CR_RECOVERY_TYPE_FLUSH, CR_RECOVERY_TYPE_RESTART);
-            }
+            raiseCodecRecovery(CR_RECOVERY_TYPE_RESTART);
         }
     }
 
@@ -2208,9 +2405,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // to have it ready immediately when the next frame arrives.
         //
         // We must propagate the return value here in order to properly handle
-        // codec recovery happening in fetchNextInputBuffer(). If we don't, we'll
+        // codec recovery happening in prefetchInputBuffer(). If we don't, we'll
         // never get an IDR frame to complete the recovery process.
-        return fetchNextInputBuffer();
+        return prefetchInputBuffer();
     }
 
     /**
@@ -2470,6 +2667,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 }
 
                 overlayHandler.post(() -> {
+                    // The text asks common-c for the round trip time, which takes a lock that is
+                    // destroyed when the connection stops. Bionic aborts the process on that.
+                    if (stopping) {
+                        return;
+                    }
+
                     updatePerfPlots(lastTwo, fps);
                     perfListener.onPerfPlots(perfPlots);
                     perfListener.onPerfUpdate(buildPerfOverlayText(lastTwo, fps, decoder));
@@ -2505,9 +2708,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         activeWindow.totalFrames++;
 
         if (!FRAME_RENDER_TIME_ONLY) {
-            // Count time from first packet received to enqueue time as receive time
-            // We will count DU queue time as part of decoding, because it is directly
-            // caused by a slow decoder.
+            // Count time from first packet received to enqueue time as receive time. The time from
+            // there to the decoder is in none of the release figures, because it would take another
+            // clock read per frame. Debug builds have enqueueToDecoderHist for it.
             long recvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
             activeWindow.totalTimeMs += recvToEnqueueUs / 1000;
 
@@ -2524,9 +2727,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         if (BuildConfig.DEBUG) {
             // Full microsecond resolution, unlike the truncating division above. Carried to
-            // recordDecodeStart() so the decoder half can be added to it per frame.
-            pendingRecvToEnqueueUs = enqueueTimeUs - receiveTimeUs;
-            recvToEnqueueHist.record(pendingRecvToEnqueueUs);
+            // recordDecodeStart() so the rest of the way can be added to it per frame.
+            pendingReceiveTimeUs = receiveTimeUs;
+            pendingEnqueueTimeUs = enqueueTimeUs;
+            recvToEnqueueHist.record(enqueueTimeUs - receiveTimeUs);
         }
     }
 
@@ -2550,6 +2754,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      *         they were not required, or {@link #CSD_FAILED} if the caller must request an IDR
      */
     private int submitCsdBeforePicData() {
+        // Per IDR rather than per frame, and only until it has been tried once. The first frame
+        // of a stream is an IDR, and by then the renderer thread has long since published its
+        // TID; if it somehow has not, the next IDR retries.
+        if (!perfHintSessionAttempted && rendererTid != 0) {
+            perfHintSessionAttempted = true;
+            createPerformanceHintSession();
+        }
+
         if ((videoFormat & (MoonBridge.VIDEO_FORMAT_MASK_H264 | MoonBridge.VIDEO_FORMAT_MASK_H265)) == 0) {
             return CSD_NOT_NEEDED;
         }
@@ -2604,7 +2816,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return null;
         }
 
+        // Opens the window ADPF is told about; see lastSubmitNanos. Null on API 30, so the clock
+        // is never read there.
+        if (perfHintSession != null) {
+            lastSubmitNanos = System.nanoTime();
+        }
+
         updateFrameTracking(frameNumber, frameType);
+
+        // Timed by when common-c queued the frame, so this costs no clock read. Returning null sends
+        // native through abortPicData(), which requests the IDR frame.
+        if (stallDetector.isStalled(numFramesOut, frameType == MoonBridge.FRAME_TYPE_IDR, enqueueTimeUs)) {
+            activeWindowVideoStats.decoderStalls++;
+            LimeLog.warning("Decoder has stopped returning frames; requesting an IDR frame");
+            return null;
+        }
 
         boolean csdSubmittedForThisFrame = false;
         if (frameType == MoonBridge.FRAME_TYPE_IDR) {
@@ -2642,7 +2868,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * {@link #doCodecRecoveryIfRequired} nulls it - which is the use-after-free the two-phase
      * protocol is designed to make impossible. Guarding would convert a loud, diagnosable
      * NullPointerException naming this method into a silent dropped frame, and that exception is
-     * the only free detector we have for the one hazard with no other instrument. Leave it.
+     * the only free detector we have for that hazard. Leave it.
+     *
+     * <p>It says nothing about a codec that fails by itself and releases its buffers without waiting
+     * for our recovery. {@link #fetchNextInputBuffer} checks for that before it hands a buffer out,
+     * which leaves only the time native spends copying.
      */
     @Override
     public int submitPicData(int bytesWritten) {
@@ -2828,14 +3058,17 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         numFramesIn++;
 
-        if (decodeUnitLength > nextInputBuffer.limit() - nextInputBuffer.position()) {
-            IllegalArgumentException exception = new IllegalArgumentException(
-                    "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
-            if (!reportedCrash) {
-                reportedCrash = true;
-                crashListener.notifyCrash(exception);
-            }
-            throw new RendererException(this, exception);
+        int inputSize = nextInputBuffer.position() + decodeUnitLength;
+        if (inputSize > largestInputSize) {
+            largestInputSize = inputSize;
+        }
+        if (nextInputBuffer.limit() < smallestInputCapacity) {
+            smallestInputCapacity = nextInputBuffer.limit();
+        }
+
+        if (inputSize > nextInputBuffer.limit()) {
+            restartWithLargerInputBuffers(inputSize);
+            return false;
         }
 
         pendingTimestampUs = timestampUs;
@@ -3038,6 +3271,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public void freezeLatencyHistograms() {
         if (BuildConfig.DEBUG) {
             recvToEnqueueHist.freeze();
+            enqueueToDecoderHist.freeze();
             decoderHist.freeze();
             endToEndHist.freeze();
         }
@@ -3070,6 +3304,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 getAverageReceiveToEnqueueLatency() + " ms receive-to-enqueue");
 
         LimeLog.info("Stream latency [" + label + "]: " + recvToEnqueueHist.summarise());
+        LimeLog.info("Stream latency [" + label + "]: " + enqueueToDecoderHist.summarise());
         LimeLog.info("Stream latency [" + label + "]: " + decoderHist.summarise());
         LimeLog.info("Stream latency [" + label + "]: " + endToEndHist.summarise());
     }
@@ -3259,6 +3494,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         str += "Frames in-out: "+renderer.numFramesIn+", "+renderer.numFramesOut+DELIMITER;
         str += "Total frames received: "+renderer.globalVideoStats.totalFramesReceived+DELIMITER;
         str += "Total frames rendered: "+renderer.globalVideoStats.totalFramesRendered+DELIMITER;
+        str += "HDR metadata: "+(renderer.expectedHdrMetadata != null ? "remembered" : "not remembered")+
+                ", restarts "+renderer.hdrRestarts+DELIMITER;
+        str += "Direct submit: "+renderer.directSubmit+DELIMITER;
+        str += "Largest frame / input buffer: "+renderer.largestInputSize+" / "+
+                (renderer.largestInputSize == 0 ? 0 : renderer.smallestInputCapacity)+
+                " bytes ("+renderer.oversizedFrames+" did not fit)"+DELIMITER;
+        str += "Input buffer not ready ahead of the frame: "+renderer.numPrefetchMisses+DELIMITER;
+        str += "Decoder stalls: "+renderer.globalVideoStats.decoderStalls+DELIMITER;
         str += "Frame losses: "+renderer.globalVideoStats.framesLost+" in "+renderer.globalVideoStats.frameLossEvents+" loss events"+DELIMITER;
         long[] videoRtp = MoonBridge.getRTPVideoStats();
         long[] audioRtp = MoonBridge.getRTPAudioStats();
@@ -3289,6 +3532,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // cannot separate a uniformly slow stream from a fast one with a bad tail. These are
             // the same data as percentiles, in microseconds, and cover the decoder too. Prefer them.
             str += renderer.recvToEnqueueHist.summarise()+DELIMITER;
+            str += renderer.enqueueToDecoderHist.summarise()+DELIMITER;
             str += renderer.decoderHist.summarise()+DELIMITER;
             str += renderer.endToEndHist.summarise()+DELIMITER;
         }

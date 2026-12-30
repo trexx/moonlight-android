@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class ArrivalRetryTest {
@@ -76,5 +77,21 @@ class ArrivalRetryTest {
         assertFalse(ArrivalRetry.hostKnows(true, true));
         // Arrival sent, first time or after a retry
         assertTrue(ArrivalRetry.hostKnows(true, false));
+    }
+
+    @Test
+    @DisplayName("a pad is always announced")
+    void padsAreAnnounced() {
+        assertTrue(ArrivalRetry.isNeeded(true, true, false));
+        assertTrue(ArrivalRetry.isNeeded(true, false, false));
+        assertTrue(ArrivalRetry.isNeeded(true, true, true));
+    }
+
+    @Test
+    @DisplayName("a remote is announced only as a player that is present and has no pad")
+    void remotesAreNot() {
+        assertFalse(ArrivalRetry.isNeeded(false, true, true));
+        assertFalse(ArrivalRetry.isNeeded(false, false, false));
+        assertTrue(ArrivalRetry.isNeeded(false, true, false));
     }
 }

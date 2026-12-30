@@ -2,7 +2,9 @@ package com.limelight.utils;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.view.KeyEvent;
 import android.widget.ArrayAdapter;
+import android.widget.ListView;
 
 import com.limelight.R;
 
@@ -60,9 +62,10 @@ public final class MenuDialog {
      *                   polling stopped whenever a row was actually chosen. The in-stream menu
      *                   hides its battery label here, guarded by a {@link DialogChain} token
      *                   because a parent's dismissal arrives after its submenu has opened.
+     * @return the dialog, for {@link #pressKey}
      */
-    public static void show(Activity activity, String title, int iconRes, List<Option> options,
-                            Runnable onCancel, Runnable onDismiss) {
+    public static AlertDialog show(Activity activity, String title, int iconRes, List<Option> options,
+                                   Runnable onCancel, Runnable onDismiss) {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity);
         builder.setTitle(title);
 
@@ -100,6 +103,36 @@ public final class MenuDialog {
             builder.setOnDismissListener(dialog -> onDismiss.run());
         }
 
-        builder.show();
+        return builder.show();
+    }
+
+    /**
+     * Does what a key would do in this menu. For pads on our own USB drivers: only the system may put
+     * keys into a window, so the list is operated directly.
+     *
+     * @param keyCode D-pad up or down, button A to choose, or button B to go back
+     */
+    public static void pressKey(AlertDialog dialog, int keyCode) {
+        ListView list = dialog.getListView();
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            dialog.cancel();
+            return;
+        }
+
+        // A mouse or a touch hides the selection that these keys move
+        if (list.isInTouchMode()) {
+            list.requestFocusFromTouch();
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+            int position = list.getSelectedItemPosition();
+            if (position != ListView.INVALID_POSITION) {
+                list.performItemClick(list.getSelectedView(), position, list.getItemIdAtPosition(position));
+            }
+        }
+        else {
+            list.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+            list.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+        }
     }
 }

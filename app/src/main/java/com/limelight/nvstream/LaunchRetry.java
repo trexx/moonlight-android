@@ -1,5 +1,7 @@
 package com.limelight.nvstream;
 
+import java.util.function.BooleanSupplier;
+
 /**
  * The retry loop around the app launch stage, split from {@link NvConnection} so that every way
  * it can end is reachable from a JVM test.
@@ -16,6 +18,9 @@ package com.limelight.nvstream;
  * because the listener had answered "retry" to the last failure as well. The stream then sat on
  * "Waiting for the host to be ready…" for good, with no dialog and no way forward but Back. Here
  * {@link #run} reports exactly one final failure whenever it gives up, which the tests pin.
+ *
+ * <p>If the user leaves in the meantime the loop ends without a report, as there is nobody left to
+ * tell. An attempt that is under way checks for itself before it launches or quits anything.
  *
  * <p>No logging, so the tests can run it: the caller reports through {@link Reporter}.
  */
@@ -66,24 +71,27 @@ final class LaunchRetry {
         void failed(Failure failure, int attempt);
     }
 
-    /** Waits between attempts; {@code Thread::sleep} outside tests. */
+    /** Waits between attempts, and returns early if the connection is stopped. */
     interface Sleeper {
         void sleep(long millis) throws InterruptedException;
     }
 
     /**
-     * Runs attempts until one succeeds, one fails for good, or {@link #ATTEMPTS} have failed.
+     * Runs attempts until one succeeds, one fails for good, {@link #ATTEMPTS} have failed, or the
+     * connection is stopped. An interrupt counts as a stop.
      *
-     * <p>Interruption during the pause ends the loop without a report: the thread is only
-     * interrupted when the stream is being torn down, and there is nobody left to tell.
-     *
-     * @return true if an attempt succeeded
+     * @param stopped whether the connection has been stopped
+     * @return true if an attempt succeeded, even if the connection was stopped during it
      */
-    static boolean run(Attempt attempt, Reporter reporter, Sleeper sleeper) {
-        for (int attemptNumber = 1; ; attemptNumber++) {
+    static boolean run(Attempt attempt, Reporter reporter, Sleeper sleeper, BooleanSupplier stopped) {
+        for (int attemptNumber = 1; !stopped.getAsBoolean(); attemptNumber++) {
             Failure failure = attempt.run();
             if (failure == null) {
                 return true;
+            }
+
+            if (stopped.getAsBoolean()) {
+                return false;
             }
 
             if (!failure.retryable() || attemptNumber >= ATTEMPTS) {
@@ -99,5 +107,6 @@ final class LaunchRetry {
                 return false;
             }
         }
+        return false;
     }
 }

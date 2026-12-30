@@ -14,6 +14,9 @@ public class KeyMapper {
     /** Flat scancode-indexed lookup table; UNMAPPED for codes with no Windows equivalent. */
     private static final int UNMAPPED = -1;
 
+    /** KEY_102ND: the key next to the left Shift, which US keyboards do not have. */
+    public static final int SCANCODE_ISO_KEY = 86;
+
     /** {linux scancode, windows VK} pairs, ascending by scancode. */
     private static final int[] MAPPINGS = {
               1, 0x1B,   // KEY_ESC                -> VK_ESCAPE
@@ -103,7 +106,7 @@ public class KeyMapper {
              87, 0x7A,   // KEY_F11                -> VK_F11
              88, 0x7B,   // KEY_F12                -> VK_F12
              97, 0xA3,   // KEY_RIGHTCTRL          -> VK_RCONTROL
-             99, 0x2A,   // KEY_SYSRQ              -> VK_PRINT
+             99, 0x2C,   // KEY_SYSRQ              -> VK_SNAPSHOT
             100, 0xA5,   // KEY_RIGHTALT           -> VK_RMENU
             102, 0x24,   // KEY_HOME               -> VK_HOME
             103, 0x26,   // KEY_UP                 -> VK_UP
@@ -118,7 +121,7 @@ public class KeyMapper {
             119, 0x13,   // KEY_PAUSE              -> VK_PAUSE
             125, 0x5B,   // KEY_LEFTMETA           -> VK_LWIN
             126, 0x5C,   // KEY_RIGHTMETA          -> VK_RWIN
-            127, 0xE5,   // KEY_COMPOSE            -> VK_PROCESSKEY
+            127, 0x5D,   // KEY_COMPOSE            -> VK_APPS
             183, 0x7C,   // KEY_F13                -> VK_F13
             184, 0x7D,   // KEY_F14                -> VK_F14
             185, 0x7E,   // KEY_F15                -> VK_F15

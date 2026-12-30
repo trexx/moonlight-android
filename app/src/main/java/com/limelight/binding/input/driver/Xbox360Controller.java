@@ -24,6 +24,9 @@ public class Xbox360Controller extends AbstractXboxController {
     private static final int XB360_IFACE_SUBCLASS = 93;
     private static final int XB360_IFACE_PROTOCOL = 1; // Wired only
 
+    // The recipient bits of a control request, which UsbConstants does not define
+    private static final int USB_RECIP_INTERFACE = 0x01;
+
     private static final int[] SUPPORTED_VENDORS = {
             0x0079, // GPD Win 2
             0x044f, // Thrustmaster
@@ -162,6 +165,11 @@ public class Xbox360Controller extends AbstractXboxController {
     /** {@inheritDoc} Sets the player LED. Failure is not fatal; the pad still works. */
     @Override
     protected boolean doInit() {
+        // Some third-party pads send no input until they get this request, which Windows sends. The
+        // answer means nothing and most pads give none, so the timeout is what Linux's xpad uses.
+        connection.controlTransfer(UsbConstants.USB_DIR_IN | UsbConstants.USB_TYPE_VENDOR | USB_RECIP_INTERFACE,
+                0x01, 0x100, 0x00, new byte[20], 20, 25);
+
         // Turn the LED on corresponding to our device ID
         sendLedCommand((byte)(2 + (getControllerId() % 4)));
 

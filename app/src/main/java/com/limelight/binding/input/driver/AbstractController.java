@@ -1,5 +1,8 @@
 package com.limelight.binding.input.driver;
 
+import android.hardware.usb.UsbDevice;
+import android.hardware.usb.UsbDeviceConnection;
+
 import com.limelight.nvstream.jni.MoonBridge;
 
 /**
@@ -27,20 +30,24 @@ public abstract class AbstractController {
     /** {@link #getPlayerNumber()} before the host has been told about this pad. */
     public static final int NO_PLAYER_NUMBER = -1;
 
-    // The host's player number for this pad, 0-based. Assigned by ControllerHandler on the pad's
-    // first input report, which is when a pad is numbered (and its arrival sent, or retried until
-    // the stream is up), and cleared when the pad goes away. Written on the driver thread,
-    // read on the UI thread by the game menu, hence volatile. Lives here rather than only on the
-    // handler's context so the menu, which holds the controller and nothing else, need not reach
-    // into the handler's maps from a thread that does not own them.
+    // The host's player number for this pad, 0-based. Assigned by ControllerHandler when the pad is
+    // numbered, which is on its first input report, or without one if it is the only pad that waits
+    // for a number or a TV remote is used. Cleared when the pad goes away. Written on the driver or
+    // the main thread, read on the UI thread by the game menu, hence volatile. Lives here rather than
+    // only on the handler's context so the menu, which holds the controller and nothing else, need not
+    // reach into the handler's maps.
     private volatile int playerNumber = NO_PLAYER_NUMBER;
 
     private UsbDriverListener listener;
 
+    // Keeps the announcement of a controller and that of its removal in this order
+    private final Object announcementLock = new Object();
+    private boolean removed;
+
     // Current controller state, written by the subclass's parser and read by reportInput().
     // Buttons are a bitfield of ControllerPacket.*_FLAG values.
     protected int buttonFlags, supportedButtonFlags;
-    // Triggers are 0.0 to 1.0; sticks are -1.0 to 1.0 with Y positive upwards
+    // Triggers are 0.0 to 1.0; sticks are -1.0 to 1.0 with Y positive downwards, as in Android
     protected float leftTrigger, rightTrigger;
     protected float rightStickX, rightStickY;
     protected float leftStickX, leftStickY;
@@ -59,8 +66,8 @@ public abstract class AbstractController {
 
     /**
      * @return the host's player number for this pad, 0-based, or {@link #NO_PLAYER_NUMBER} until
-     *         its first input report has been sent. It is what the game on the host calls this
-     *         pad, so it is what the game menu calls it too.
+     *         it has one. It is what the game on the host calls this pad, so it is what the game
+     *         menu calls it too.
      */
     public int getPlayerNumber() {
         return playerNumber;
@@ -147,10 +154,20 @@ public abstract class AbstractController {
     }
 
     /**
+     * Gives every interface back. Android's own driver takes them over again only after this: closing
+     * the connection is not enough, whether we had been driving the pad or failed to start.
+     */
+    static void releaseInterfaces(UsbDevice device, UsbDeviceConnection connection) {
+        for (int i = 0; i < device.getInterfaceCount(); i++) {
+            connection.releaseInterface(device.getInterface(i));
+        }
+    }
+
+    /**
      * Claims the USB interfaces and starts the reader thread.
      *
-     * @return true if the device was claimed. On false the caller closes the connection, and
-     *         {@link #stop()} will not be called.
+     * @return true if the device was claimed. On false nothing is left claimed, the caller closes the
+     *         connection, and {@link #stop()} will not be called.
      */
     public abstract boolean start();
 
@@ -188,6 +205,9 @@ public abstract class AbstractController {
 
     /** Announces that this controller is gone, so the host drops its slot. */
     protected void notifyDeviceRemoved() {
+        synchronized (announcementLock) {
+            removed = true;
+        }
         listener.deviceRemoved(this);
     }
 
@@ -195,8 +215,16 @@ public abstract class AbstractController {
      * Announces that this controller is ready for input. Called once the device is fully
      * initialised rather than when it is claimed, so the host doesn't see a controller that
      * cannot yet report anything.
+     *
+     * <p>Does nothing if the controller is gone already. The reader threads get here about a second
+     * after the claim, and it can be unplugged at any time in that second. An announcement after the
+     * removal would leave a pad behind that nothing ever removes.
      */
     protected void notifyDeviceAdded() {
-        listener.deviceAdded(this);
+        synchronized (announcementLock) {
+            if (!removed) {
+                listener.deviceAdded(this);
+            }
+        }
     }
 }

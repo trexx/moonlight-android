@@ -4,11 +4,11 @@ package com.limelight.binding.input;
  * Decides what one attempt to report a controller's arrival to the host means, for
  * {@code ControllerHandler.reportControllerArrival()}.
  *
- * <p>A controller is assigned on its first input, which can come before the stream is up: the USB
+ * <p>A controller that sends input is assigned at once, which can be before the stream is up: the USB
  * driver service starts from {@code Game.onCreate()}, long before the connection, and a Pro
  * Controller reports ~120 times a second from the moment it is claimed. An arrival sent then fails
  * (moonlight-common-c returns -2 while the input stream is not initialised), so it stays pending and
- * is retried with the controller's next input, until the host takes it.
+ * is retried with the controller's next input and once when the stream is up, until the host takes it.
  *
  * <p>The outcome carries both what the controller context should remember and whether the caller
  * should log. Only the two transitions are logged - the first deferral and the eventual success -
@@ -19,8 +19,8 @@ package com.limelight.binding.input;
  * {@code InputManager} and a live connection. It touches no Android type and does not log; the
  * caller logs, as {@code FramePacingSelector}'s caller does.
  *
- * <p>Also answers whether the host knows a controller yet, which holds a USB pad's battery back
- * until its arrival has gone out.
+ * <p>Also answers whether a device has an arrival to send at all, and whether the host knows a
+ * controller yet, which holds a USB pad's battery back until its arrival has gone out.
  *
  * <p>Latency: {@link #outcome} runs on the input path, but only for a controller whose arrival is
  * still pending, which means only before the stream is up. It is one static call returning a
@@ -66,6 +66,20 @@ final class ArrivalRetry {
      */
     static boolean hostKnows(boolean assigned, boolean arrivalPending) {
         return assigned && !arrivalPending;
+    }
+
+    /**
+     * Whether the host needs to be told about this device. The host keeps the first arrival for a
+     * player number and ignores the rest, so one from a TV remote or from the touchpad half of a pad
+     * would give player 1 the wrong type, without rumble or motion.
+     *
+     * @param hasSticks      whether this is a pad and not something that shares a pad's number
+     * @param numberPresent  whether its number is in the mask sent with every packet. If not, the host
+     *                       would remove the controller again with the first packet.
+     * @param padHasNumber   whether a pad already has this number
+     */
+    static boolean isNeeded(boolean hasSticks, boolean numberPresent, boolean padHasNumber) {
+        return hasSticks || (numberPresent && !padHasNumber);
     }
 
     /**
