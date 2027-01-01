@@ -2498,7 +2498,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                         Sensor accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
                         if (reportRateHz != 0 && accelSensor != null) {
                             deviceContext.accelListener = createSensorListener(controllerNumber, motionType);
-                            sm.registerListener(deviceContext.accelListener, accelSensor, 1000000 / reportRateHz);
+                            // Delivered on the background thread, not the main looper: at the
+                            // 200 Hz cap, gyro plus accelerometer is up to 400 callbacks a second,
+                            // each a JNI send, and they were queued behind every controller, key
+                            // and touch event on the UI thread. The listener's state is its own,
+                            // and the native send takes its own lock.
+                            sm.registerListener(deviceContext.accelListener, accelSensor, 1000000 / reportRateHz,
+                                    backgroundThreadHandler);
                         }
                         break;
                     case MoonBridge.LI_MOTION_TYPE_GYRO:
@@ -2511,7 +2517,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                         Sensor gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
                         if (reportRateHz != 0 && gyroSensor != null) {
                             deviceContext.gyroListener = createSensorListener(controllerNumber, motionType);
-                            sm.registerListener(deviceContext.gyroListener, gyroSensor, 1000000 / reportRateHz);
+                            // Background thread for the same reason as the accelerometer above
+                            sm.registerListener(deviceContext.gyroListener, gyroSensor, 1000000 / reportRateHz,
+                                    backgroundThreadHandler);
                         }
                         break;
                 }
@@ -3199,6 +3207,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         context.inputMap = buttonFlags;
 
+        // Only this pad's own values are compared. sendControllerInputPacket() merges every device that
+        // shares the controller number, but a change on another one is sent by that one's own event.
+        // While the host does not know the pad yet, every report is another try at its arrival.
+        if (context.reports.isRepeat(buttonFlags, context.leftStickX, context.leftStickY,
+                context.rightStickX, context.rightStickY, context.leftTrigger, context.rightTrigger) &&
+                context.numberingDone) {
+            return;
+        }
+
         sendControllerInputPacket(context);
     }
 
@@ -3338,6 +3355,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public volatile boolean numberingDone;
         public short controllerNumber;
 
+        // Used for USB-driven pads only; see playUsbReport()
+        final RepeatedReports reports = new RepeatedReports();
+
         public int inputMap = 0;
         public byte leftTrigger = 0x00;
         public byte rightTrigger = 0x00;
@@ -3428,6 +3448,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         private void setMouseEmulation(boolean active) {
             mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
             mouseEmulationActive = active;
+            // What the host has for this pad is now wrong: a held stick has to be let go, or is the
+            // pad's again. After the switch, so that the report this asks for already sees it.
+            reports.sendNext();
 
             if (active) {
                 mouseEmulationStepTime = SystemClock.uptimeMillis();
