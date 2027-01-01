@@ -77,10 +77,6 @@ import java.util.Map;
  */
 public class ControllerHandler implements InputManager.InputDeviceListener, UsbDriverListener {
 
-    // How long after one bumper is released to still treat the other's release as simultaneous,
-    // when detecting the bumper combination
-    private static final int MAXIMUM_BUMPER_UP_DELAY_MS = 100;
-
     // Hold Start this long to toggle mouse emulation mode
     private static final int START_DOWN_TIME_MOUSE_MODE_MS = 750;
 
@@ -2498,7 +2494,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                         Sensor accelSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
                         if (reportRateHz != 0 && accelSensor != null) {
                             deviceContext.accelListener = createSensorListener(controllerNumber, motionType);
-                            sm.registerListener(deviceContext.accelListener, accelSensor, 1000000 / reportRateHz);
+                            // Delivered on the background thread, not the main looper: at the
+                            // 200 Hz cap, gyro plus accelerometer is up to 400 callbacks a second,
+                            // each a JNI send, and they were queued behind every controller, key
+                            // and touch event on the UI thread. The listener's state is its own,
+                            // and the native send takes its own lock.
+                            sm.registerListener(deviceContext.accelListener, accelSensor, 1000000 / reportRateHz,
+                                    backgroundThreadHandler);
                         }
                         break;
                     case MoonBridge.LI_MOTION_TYPE_GYRO:
@@ -2511,7 +2513,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                         Sensor gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
                         if (reportRateHz != 0 && gyroSensor != null) {
                             deviceContext.gyroListener = createSensorListener(controllerNumber, motionType);
-                            sm.registerListener(deviceContext.gyroListener, gyroSensor, 1000000 / reportRateHz);
+                            // Background thread for the same reason as the accelerometer above
+                            sm.registerListener(deviceContext.gyroListener, gyroSensor, 1000000 / reportRateHz,
+                                    backgroundThreadHandler);
                         }
                         break;
                 }
@@ -2741,11 +2745,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             break;
         case KeyEvent.KEYCODE_BUTTON_L1:
             context.inputMap &= ~ControllerPacket.LB_FLAG;
-            context.lastLbUpTime = event.getEventTime();
             break;
         case KeyEvent.KEYCODE_BUTTON_R1:
             context.inputMap &= ~ControllerPacket.RB_FLAG;
-            context.lastRbUpTime = event.getEventTime();
             break;
         case KeyEvent.KEYCODE_BUTTON_THUMBL:
             context.inputMap &= ~ControllerPacket.LS_CLK_FLAG;
@@ -3039,9 +3041,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         // Start+LB acts like select for controllers with one button
         if (!context.hasSelect) {
-            if (context.inputMap == (ControllerPacket.PLAY_FLAG | ControllerPacket.LB_FLAG) ||
-                    (context.inputMap == ControllerPacket.PLAY_FLAG &&
-                            event.getEventTime() - context.lastLbUpTime <= MAXIMUM_BUMPER_UP_DELAY_MS))
+            if (context.inputMap == (ControllerPacket.PLAY_FLAG | ControllerPacket.LB_FLAG))
             {
                 context.inputMap &= ~(ControllerPacket.PLAY_FLAG | ControllerPacket.LB_FLAG);
                 context.inputMap |= ControllerPacket.BACK_FLAG;
@@ -3051,9 +3051,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
         else if (context.needsClickpadEmulation) {
             // Select+LB acts like the clickpad when we're faking a PS4 controller for motion support
-            if (context.inputMap == (ControllerPacket.BACK_FLAG | ControllerPacket.LB_FLAG) ||
-                    (context.inputMap == ControllerPacket.BACK_FLAG &&
-                            event.getEventTime() - context.lastLbUpTime <= MAXIMUM_BUMPER_UP_DELAY_MS))
+            if (context.inputMap == (ControllerPacket.BACK_FLAG | ControllerPacket.LB_FLAG))
             {
                 context.inputMap &= ~(ControllerPacket.BACK_FLAG | ControllerPacket.LB_FLAG);
                 context.inputMap |= ControllerPacket.TOUCHPAD_FLAG;
@@ -3074,9 +3072,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
             }
             else {
-                if (context.inputMap == (ControllerPacket.PLAY_FLAG | ControllerPacket.RB_FLAG) ||
-                        (context.inputMap == ControllerPacket.PLAY_FLAG &&
-                                event.getEventTime() - context.lastRbUpTime <= MAXIMUM_BUMPER_UP_DELAY_MS))
+                if (context.inputMap == (ControllerPacket.PLAY_FLAG | ControllerPacket.RB_FLAG))
                 {
                     context.inputMap &= ~(ControllerPacket.PLAY_FLAG | ControllerPacket.RB_FLAG);
                     context.inputMap |= ControllerPacket.SPECIAL_BUTTON_FLAG;
@@ -3198,6 +3194,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         context.rightTrigger = (byte)(rightTrigger * 0xFF);
 
         context.inputMap = buttonFlags;
+
+        // Only this pad's own values are compared. sendControllerInputPacket() merges every device that
+        // shares the controller number, but a change on another one is sent by that one's own event.
+        // While the host does not know the pad yet, every report is another try at its arrival.
+        if (context.reports.isRepeat(buttonFlags, context.leftStickX, context.leftStickY,
+                context.rightStickX, context.rightStickY, context.leftTrigger, context.rightTrigger) &&
+                context.numberingDone) {
+            return;
+        }
 
         sendControllerInputPacket(context);
     }
@@ -3338,6 +3343,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public volatile boolean numberingDone;
         public short controllerNumber;
 
+        // Used for USB-driven pads only; see playUsbReport()
+        final RepeatedReports reports = new RepeatedReports();
+
         public int inputMap = 0;
         public byte leftTrigger = 0x00;
         public byte rightTrigger = 0x00;
@@ -3428,6 +3436,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         private void setMouseEmulation(boolean active) {
             mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
             mouseEmulationActive = active;
+            // What the host has for this pad is now wrong: a held stick has to be let go, or is the
+            // pad's again. After the switch, so that the report this asks for already sees it.
+            reports.sendNext();
 
             if (active) {
                 mouseEmulationStepTime = SystemClock.uptimeMillis();
@@ -3556,14 +3567,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public boolean hasPaddles;
         public boolean hasShare;
         public boolean needsClickpadEmulation;
-
-        // Used for OUYA bumper state tracking since they force all buttons
-        // up when the OUYA button goes down. We watch the last time we get
-        // a bumper up and compare that to our maximum delay when we receive
-        // a Start button press to see if we should activate one of our
-        // emulated button combos.
-        public long lastLbUpTime = 0;
-        public long lastRbUpTime = 0;
 
         public long startDownTime = 0;
 
@@ -3874,8 +3877,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             this.emulatingButtonFlags = oldContext.emulatingButtonFlags;
             this.pendingExit = oldContext.pendingExit;
             this.startDownTime = oldContext.startDownTime;
-            this.lastLbUpTime = oldContext.lastLbUpTime;
-            this.lastRbUpTime = oldContext.lastRbUpTime;
             // A press shows a button that hasKeys() did not report
             this.hasSelect |= oldContext.hasSelect;
             this.hasMode |= oldContext.hasMode;

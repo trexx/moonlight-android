@@ -539,8 +539,8 @@ the shutdown path returns before the timing checks.
       after ~5 s rather than sitting on a frozen picture indefinitely. **This is a behaviour
       change** — streams that previously froze forever now terminate with an error. This covers a
       decoder that stops *taking* frames. One that takes them and returns none is section 45's.
-- [ ] Ordinary stream exit is unaffected, and no `Dequeue input buffer ran long` lines appear
-      during normal teardown.
+- [ ] Ordinary stream exit is unaffected, and leaving does not add to `Input dequeues over 20 ms:`
+      in the summary.
 
 ### GIP rumble levels
 
@@ -3462,9 +3462,7 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 ## 44. Eight commits from the September latency audit
 
 Picked from `perf/audit-batch-3` onto main. They build and the unit tests pass; **nothing in this
-section has been checked on a device**. The audit's other commits are still on that branch, whose
-own notes for them are numbered 31 to 33 there and do not match the sections with those numbers
-here.
+section has been checked on a device**. Section 46 has the audit's other commits.
 
 ### AAudio when AudioTrack is denied the fast path — Homatics, then the Shield
 
@@ -3534,8 +3532,13 @@ against a 16.7 ms target.
 
 ## 45. Fixes from comparing other Moonlight forks
 
-Changes for gaps found by reading other forks, one heading each. None has been checked on a device.
-Run `./gradlew clean` before the first build with them: several change native flags or C code.
+Changes for gaps found by reading other forks, one heading each. Run `./gradlew clean` before the
+first build with them: several change native flags or C code.
+
+**Checked so far: three short streams on the Shield, 2027-01-01**, debug build of `453589bd`, from
+Turk-PC at 3840x2160x60, one in SDR and then two in HDR. What they showed is noted under the items
+below. An item is ticked only when all of it is done, on every box it names. Nothing has been checked
+on the Homatics.
 
 ### Unbuffered input reaches the window — the Shield
 
@@ -3549,7 +3552,7 @@ Robolectric (outside this repository), the old order left the window's setting a
 - [ ] **The setting is there.** During a stream:
       `adb shell dumpsys activity top | grep mUnbufferedInputSource`. `1f` is right. `0` means
       Android holds the events back until the next frame. Run it on the build before this one too,
-      where the Shield should say `0`.
+      where the Shield should say `0`. *(Shield, 2027-01-01: `1f`. The build before was not checked.)*
 - [ ] **It can be felt, or not.** The manifest also sets NVIDIA's `com.nvidia.immediateInput`, and
       nobody has checked whether that was already doing this job. Compare camera panning on a stick
       and with a mouse, old build against new.
@@ -3569,10 +3572,11 @@ anything on a healthy stream except compare a few numbers per frame.
       `0` on both boxes, and `Decoder has stopped returning frames` is not in the log. Include a still
       desktop for a few minutes, a stream started with a display mode switch, and a locked 30 fps
       game. A count above zero with a smooth picture means the detector is wrong, not the decoder.
+      *(Shield, 2027-01-01: `0` in two streams of one to two minutes. The hour is still to do.)*
 - [ ] **HDR toggles recover at once.** Section 15.3's twenty toggles. Before, the decode thread could
       sit out its 5-second limit while the renderer waited for it. No freeze should last longer than
-      about half a second, and `Dequeue input buffer ran long` should not appear with thousands of
-      milliseconds.
+      about half a second, and the worst wait in the summary's `Input dequeues over 20 ms:` should not
+      reach thousands of milliseconds.
 - [ ] **Leaving still looks like leaving.** Press Home, press Back, and turn the TV off mid-stream,
       ten times in all. `The video decoder on this device stopped working` must not appear: losing
       the surface is the normal case here, not a fault.
@@ -3628,18 +3632,24 @@ asks once and moves on, and the next frame waits for the buffer when it arrives.
 - [ ] **How often it matters.** Read `Input buffer not ready ahead of the frame:` in the summary after
       ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
       had a buffer and this change does nothing on that box. A large number next to fewer
-      `Frame losses` than before is the improvement.
+      `Frame losses` than before is the improvement. *(Shield, 2027-01-01: 7 of 4,810 frames in SDR
+      and 1 of 4,282 in HDR, no losses. In the SDR stream four dequeues took 20 to 151 ms, all in its
+      first moments; `Input dequeues over 20 ms:` has counted those since. Both streams were far
+      shorter than ten minutes.)*
 - [ ] **The wait does not just move.** Where the count is high, the next frame waits for the buffer
       itself. `Enqueue to decoder` in a debug build's summary has that wait, and so has `End to end`.
 
 ### A frame larger than the decoder's input buffer — both boxes
 
 Such a frame used to crash the app. The decoder is now restarted with a larger buffer and the host is
-asked for a new keyframe. Neither box's own buffer size is known, so this may never have been reachable.
+asked for a new keyframe. The Shield's buffer turned out to be far larger than any frame seen so far;
+the Homatics' is not known. This may never have been reachable.
 
 - [ ] **Read `Largest frame / input buffer:`** in the summary on both boxes, once at 1080p and once at
       4K, each at the highest bitrate in use. Write the numbers down here. If the buffer is several
-      times the largest frame, there is nothing more to do.
+      times the largest frame, there is nothing more to do. *(Shield, 4K HEVC, 2027-01-01: 83,928 /
+      7,776,000 bytes in SDR, and 70,168 / 7,776,000 in HDR at 35 Mbps. Still to do there: 1080p, and
+      4K at the highest bitrate with a busy picture.)*
 - [ ] **Force it.** In a local build start with `requestedInputSize = 100_000`, which any 4K keyframe
       exceeds if the codec honours it. `does not fit the decoder's` should appear once, followed by
       `Codec recovery attempt: 1`, and the picture should come back within a second. If the codec
@@ -3664,7 +3674,7 @@ Shield keeps it.
       by going back to an older build, whose `End to end` leaves this part out. **If direct submit is
       faster and loses nothing on this network, go back to it:** delete the entry for good.
 - [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
-- [ ] `Direct submit: false` in the summary here, `true` on the Shield.
+- [ ] `Direct submit: false` in the summary here, `true` on the Shield. *(Shield, 2027-01-01: `true`.)*
 
 ### No decoder restart at the start of an HDR stream — both boxes
 
@@ -3672,15 +3682,21 @@ Every HDR stream lost 4 to 5 frames in its first tenth of a second (section 28),
 HDR metadata arrives after the decoder has started and only a restart can apply it. The metadata of
 each host is now remembered and the decoder starts with it.
 
-The other way out, `perf/hdr-inband-metadata`, relies on decoders that read the metadata from the
-video itself, and must not be merged until a box is seen entering HDR that way. This does not depend
-on it: the decoder is still given the metadata, only earlier.
+The other way out was to skip the metadata on a decoder that reads it from the video itself. That was
+`perf/hdr-inband-metadata` (`eb928c04`), deleted unmerged on 2027-01-01. It took a decoder that
+publishes `hdr-static-info` without having been given it as proof. The Shield's decoder does that in an
+SDR stream too, so there it proves nothing, and the rule would have withheld the metadata on no
+evidence. Whether that decoder reads the metadata from the video is still unknown. What is done here
+does not depend on it: the decoder is still given the metadata, only earlier.
 
 - [ ] **Second stream from the same host, HDR on.** The summary should read
       `HDR metadata: remembered, restarts 0`, `Codec recovery attempt` should not be in the log, and
       `Frame losses` should be 0 at the start. The first stream still shows
-      `not remembered, restarts 1`.
+      `not remembered, restarts 1`. *(Shield, 2027-01-01: passed. The second stream read `remembered,
+      restarts 0`, with no recovery in the log and 0 of 4,282 frames lost. The first logged `Codec
+      recovery attempt: 1`; its summary had already left the log buffer.)*
 - [ ] **The TV enters HDR** in that second stream, and the picture looks the same as in the first.
+      *(Shield, 2027-01-01: the TV showed HDR. The two pictures were not compared.)*
 - [ ] **HDR switched off on the host between two streams.** One restart, a correct SDR picture, and
       `not remembered` in the stream after that.
 - [ ] **A different display on the host**, or a virtual one of another brightness: one restart, then none
@@ -3880,6 +3896,8 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
 
 - [ ] **Start a 4K stream.** The log's `Best display mode` says 3840x2160, not 4096x2160, and the TV's own
       information screen agrees. The picture fills the screen and nothing is cut off at the sides.
+      *(Shield, 2027-01-01: the log said 3840x2160. Not checked: the TV's information screen, and
+      whether this TV offers 4096x2160 at all.)*
 
 ### Sound comes back after the TV or receiver was switched — both boxes
 
@@ -3889,6 +3907,90 @@ With surround sound over HDMI, everything after such a switch used to be silent.
       the receiver off and on. The sound returns within about a second of the picture. The log has
       `Replaced the audio track after its output went away`, and the number of replacements at the end.
 - [ ] **The same in stereo.** Android or AAudio does it alone there, usually without that line.
+
+---
+
+## 46. The rest of the September latency audit
+
+The commits of `perf/audit-batch-3` that section 44 left out, adapted to the code they met. They build
+and the unit tests pass; **nothing in this section has been checked on a device**.
+
+### Vendor low-latency keys on the first attempt — both boxes
+
+A decoder that advertises `FEATURE_LowLatency` used to get `KEY_LOW_LATENCY` and nothing else. The first
+attempt now adds the vendor's key and `KEY_PRIORITY`; the second is what the first used to be. The
+Shield's decoders advertise it too, so there the change adds `KEY_PRIORITY`.
+
+- [ ] **Which attempt succeeds.** `Decoder configuration try: 0` in logcat with no `try: 1` after it. A
+      `try: 1` means that the box refused the new keys and is back where it was; record which box.
+- [ ] **Section 28's percentiles**, before and after, on the Homatics with H.264 first: its vendor key is
+      the one credited with lowering latency there.
+- [ ] `Input dequeues over 20 ms` in the end-of-stream summary is no higher than before. The Shield had
+      four of 20 to 151 ms at the start of a stream on 2027-01-01, before this change.
+
+### Decoder asked for the stream's operating rate — both boxes
+
+An experiment, in a commit of its own. Nobody knows yet whether either decoder acts on it; remove it if
+neither does.
+
+- [ ] `Decoder configuration try: 0` still succeeds. On the Shield, note whether logcat has ACodec's
+      `failed to set operating rate`, which is harmless.
+- [ ] **Section 28's percentiles over the first ten seconds of a stream**, with and without this commit.
+      The point is that the decoder picks its clock at the start instead of working up to it.
+
+### Native stream threads at `THREAD_PRIORITY_DISPLAY` — both boxes, the Homatics first
+
+- [ ] **They moved.** `adb shell ps -T -l -p $(adb shell pidof com.limelight.unofficial)` during a stream:
+      `VideoRecv`, `AudioRecv`, `AudioDec`, `ControlRecv` and `InputSend` show `NI` -4, the renderer -8.
+- [ ] **The slowest frames got faster:** section 28's p99 and maximum, before and after.
+- [ ] **The decoder did not lose out.** The receive thread also decrypts and repairs, and competes with
+      the codec's own threads. If section 28's time to the decoder rises, go back to 0.
+
+### Address probe alongside the server info request — both boxes
+
+- [ ] **The packet size is unchanged:** 1392 on the LAN, 1024 over a VPN. It comes from the probe.
+- [ ] **A launch is no slower**, from the tap to the first `Decoder configuration try`.
+
+### Unchanged USB reports are not sent — a Pro Controller on a cable
+
+- [ ] **Everything still arrives:** every button, stick and trigger, and nothing sticks after twenty fast
+      presses. At rest, the packet rate to the host's control port falls from about 120 a second to almost
+      nothing.
+- [ ] **Mouse mode with a stick held.** Hold a stick, switch to mouse mode (Start held) and back. The
+      character stops in mouse mode, and moves again after it without the stick having been let go.
+- [ ] **A pad connected before the stream starts** is there and works from the first press.
+- [ ] **Section 12's two-pad check:** an idle USB pad does not hide or undo the other pad's input.
+
+### Pad sensors off the main thread — a pad with a gyro that Android handles
+
+- [ ] Motion reaches a game that uses it, as before, and stops when the pad is unplugged.
+
+### Decoder probe remembered — the Homatics
+
+- [ ] `supports known low latency option` is logged once per decoder after the app starts, and not again
+      for the second stream.
+
+### Wireless frames: destination address compared in place — an Xbox Wireless Adapter
+
+- [ ] Pairing, connecting, disconnecting and input work with a pad on the adapter.
+
+### Dead code for phones, tablets and emulators — both boxes
+
+- [ ] **H.264, HEVC and AV1** each still choose the decoder they did before, and a stream recovers after
+      packet loss.
+- [ ] **Start+LB and Start+RB** still act as Select and Guide on a pad without those buttons, and a mouse
+      still clicks.
+
+### Not carried over
+
+- **One TLS context for all requests to a host.** It makes the client resume TLS sessions. Sunshine
+  asks for a client certificate but sets no session ID context, and OpenSSL then fails the second
+  handshake, so the launch would fail after the server info request. Reproduced on a PC with OpenSSL
+  4.0.4 and a server set up like Sunshine's, not with Sunshine itself.
+- **Keeping the HTTP connection open for three seconds.** Each poll makes its own `NvHTTP` with its own
+  pool, so polls would not share it, and OkHttp can repeat a request that fails on a reused connection:
+  a launch might be sent twice.
+- **Caching the codec list.** `MediaCodecList` already does that.
 
 ---
 
@@ -3932,6 +4034,7 @@ With surround sound over HDMI, everything after such a switch used to be silent.
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
 | §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
 | §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
+| §46 | Both boxes, a Pro Controller on a cable, an Xbox Wireless Adapter with a pad, and a pad with a gyro that Android handles |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |

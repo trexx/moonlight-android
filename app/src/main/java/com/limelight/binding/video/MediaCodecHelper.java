@@ -1,12 +1,9 @@
 package com.limelight.binding.video;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Locale;
 
 import android.app.ActivityManager;
 import android.content.Context;
@@ -39,8 +36,6 @@ import com.limelight.LimeLog;
  */
 public class MediaCodecHelper {
 
-    private static final List<String> preferredDecoders;
-
     private static final List<String> blacklistedDecoderPrefixes;
     private static final List<String> blacklistedAdaptivePlaybackPrefixes;
     private static final List<String> whitelistedHevcDecoders;
@@ -53,9 +48,6 @@ public class MediaCodecHelper {
     private static final List<String> amlogicDecoderPrefixes;
     private static final List<String> amlogicCodec2DecoderPrefixes;
     private static final List<String> knownVendorLowLatencyOptions;
-
-    public static final boolean SHOULD_BYPASS_SOFTWARE_BLOCK =
-            Build.HARDWARE.equals("ranchu") || Build.HARDWARE.equals("cheets") || Build.BRAND.equals("Android-x86");
 
     private static boolean isAmlogicRfiSafe = false;
     // Whether this Amlogic platform's HEVC decoder can be trusted at all. Fire OS is confirmed
@@ -74,19 +66,12 @@ public class MediaCodecHelper {
     }
 
     static {
-        preferredDecoders = new LinkedList<>();
-    }
-    
-    static {
         blacklistedDecoderPrefixes = new LinkedList<>();
 
-        // Blacklist software decoders that don't support H264 high profile except on systems
-        // that are expected to only have software decoders (like emulators).
-        if (!SHOULD_BYPASS_SOFTWARE_BLOCK) {
-            blacklistedDecoderPrefixes.add("omx.google");
-            blacklistedDecoderPrefixes.add("AVCDecoder");
-
-        }
+        // Blacklist software decoders that don't support H264 high profile. Upstream lets them
+        // through on emulators, which this app never runs on.
+        blacklistedDecoderPrefixes.add("omx.google");
+        blacklistedDecoderPrefixes.add("AVCDecoder");
 
         // Force these decoders disabled because:
         // 1) They are software decoders, so the performance is terrible
@@ -105,33 +90,15 @@ public class MediaCodecHelper {
     static {
         whitelistedHevcDecoders = new LinkedList<>();
 
-        // Allow software HEVC decoding in the official AOSP emulator
-        if (Build.HARDWARE.equals("ranchu")) {
-            whitelistedHevcDecoders.add("omx.google");
-        }
-
         // Exynos seems to be the only HEVC decoder that works reliably
         whitelistedHevcDecoders.add("omx.exynos");
 
         // On Darcy (Shield 2017), HEVC runs fine with no fixups required. For some reason,
         // other X1 implementations require bitstream fixups. However, since numReferenceFrames
         // has been supported in GFE since late 2017, we'll go ahead and enable HEVC for all
-        // device models.
-        //
-        // NVIDIA does partial HEVC acceleration on the Shield Tablet. I don't know
-        // whether the performance is good enough to use for streaming, but they're
-        // using the same omx.nvidia.h265.decode name as the Shield TV which has a
-        // fully accelerated HEVC pipeline. AFAIK, the only K1 devices with this
-        // partially accelerated HEVC decoder are the Shield Tablet and Xiaomi MiPad,
-        // so I'll check for those here.
-        //
-        // In case there are some that I missed, I will also exclude pre-Oreo OSes since
-        // only Shield ATV got an Oreo update and any newer Tegra devices will not ship
-        // with an old OS like Nougat.
-        if (!Build.DEVICE.equalsIgnoreCase("shieldtablet") &&
-                !Build.DEVICE.equalsIgnoreCase("mocha")) {
-            whitelistedHevcDecoders.add("omx.nvidia");
-        }
+        // device models. Upstream excludes the Shield Tablet and Xiaomi MiPad, whose Tegra K1
+        // only partially accelerates HEVC under the same decoder name; both are tablets.
+        whitelistedHevcDecoders.add("omx.nvidia");
 
         // Plot twist: On newer Sony devices (BRAVIA_ATV2, BRAVIA_ATV3_4K, BRAVIA_UR1_4K) the H.264 decoder crashes
         // on several configurations (> 60 FPS and 1440p) that work with HEVC, so we'll whitelist those devices for HEVC.
@@ -297,13 +264,9 @@ public class MediaCodecHelper {
             if (configInfo.reqGlEsVersion >= 0x30000) {
                 LimeLog.info("Added omx.nvidia/c2.nvidia to reference frame invalidation support list");
                 refFrameInvalidationAvcPrefixes.add("omx.nvidia");
-
-                // Exclude HEVC RFI on Pixel C and Tegra devices prior to Android 11. Misbehaving RFI
-                // on these devices can cause hundreds of milliseconds of latency, so it's not worth
-                // using it unless we're absolutely sure that it will not cause increased latency.
-                if (!Build.DEVICE.equalsIgnoreCase("dragon")) {
-                    refFrameInvalidationHevcPrefixes.add("omx.nvidia");
-                }
+                // Upstream excludes HEVC RFI on the Pixel C ("dragon"), where it misbehaves to the
+                // tune of hundreds of milliseconds; that is a tablet.
+                refFrameInvalidationHevcPrefixes.add("omx.nvidia");
 
                 refFrameInvalidationAvcPrefixes.add("c2.nvidia"); // Unconfirmed
                 refFrameInvalidationHevcPrefixes.add("c2.nvidia"); // Unconfirmed
@@ -361,7 +324,17 @@ public class MediaCodecHelper {
         return false;
     }
 
+    // Answers per decoder name, for the life of the process. Asking means creating and releasing a real
+    // MediaCodec, which happened for HEVC and again for AV1 at every stream start. A decoder's vendor
+    // parameters do not change at runtime. Used on the main thread only, as a renderer is created.
+    private static final HashMap<String, Boolean> vendorLowLatencyProbeResults = new HashMap<>();
+
     private static boolean decoderSupportsKnownVendorLowLatencyOption(String decoderName) {
+        Boolean known = vendorLowLatencyProbeResults.get(decoderName);
+        if (known != null) {
+            return known;
+        }
+
         // It's only possible to probe vendor parameters on Android 12 and above.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaCodec testCodec = null;
@@ -374,12 +347,14 @@ public class MediaCodecHelper {
                     for (String knownLowLatencyOption : knownVendorLowLatencyOptions) {
                         if (supportedOption.equalsIgnoreCase(knownLowLatencyOption)) {
                             LimeLog.info(decoderName + " supports known low latency option: " + supportedOption);
+                            vendorLowLatencyProbeResults.put(decoderName, true);
                             return true;
                         }
                     }
                 }
+                vendorLowLatencyProbeResults.put(decoderName, false);
             } catch (Exception e) {
-                // Tolerate buggy codecs
+                // Tolerate buggy codecs. Not remembered: the decoder may only have been busy.
                 e.printStackTrace();
             } finally {
                 if (testCodec != null) {
@@ -390,21 +365,25 @@ public class MediaCodecHelper {
         return false;
     }
 
-    private static boolean decoderSupportsMaxOperatingRate(String decoderName) {
-        // Operate at maximum rate to lower latency as much as possible on
-        // some Qualcomm platforms. We could also set KEY_PRIORITY to 0 (realtime)
-        // but that will actually result in the decoder crashing if it can't satisfy
-        // our (ludicrous) operating rate requirement. This seems to cause reliable
-        // crashes on the Xiaomi Mi 10 lite 5G and Redmi K30i 5G on Android 10, so
-        // we'll disable it on Snapdragon 765G and all non-Qualcomm devices to be safe.
-        //
-        // NB: Even on Android 10, this optimization still provides significant
-        // performance gains on Pixel 2.
-        //
-        // The Adreno 620 exclusion that used to qualify this went with the GPU identification in
-        // initialize(): the flag could only ever be false on this fork's hardware, and neither
-        // supported device has a Qualcomm decoder for the list check to match anyway.
-        return isDecoderInList(qualcommDecoderPrefixes, decoderName);
+    /**
+     * @return which vendor's low-latency keys apply to this decoder, for
+     *         {@link LowLatencyOptions}. The Adreno 620 exclusion that used to qualify the
+     *         Qualcomm answer went with the GPU identification in {@link #initialize}.
+     */
+    private static LowLatencyOptions.Family lowLatencyFamily(String decoderName) {
+        if (isDecoderInList(qualcommDecoderPrefixes, decoderName)) {
+            return LowLatencyOptions.Family.QUALCOMM;
+        }
+        else if (isDecoderInList(kirinDecoderPrefixes, decoderName)) {
+            return LowLatencyOptions.Family.KIRIN;
+        }
+        else if (isDecoderInList(exynosDecoderPrefixes, decoderName)) {
+            return LowLatencyOptions.Family.EXYNOS;
+        }
+        else if (isDecoderInList(amlogicDecoderPrefixes, decoderName)) {
+            return LowLatencyOptions.Family.AMLOGIC;
+        }
+        return LowLatencyOptions.Family.OTHER;
     }
 
     /**
@@ -442,110 +421,24 @@ public class MediaCodecHelper {
      *
      * <p>There is no way to ask whether a vendor option is accepted other than to configure the
      * codec and see, so the caller loops: call this with an increasing {@code tryNumber}, attempt
-     * to configure, and try again if it fails. Options are ordered most to least aggressive, so
-     * the first configuration that succeeds is the lowest latency one the decoder will take.
+     * to configure, and try again if it fails. The ladder itself lives in
+     * {@link LowLatencyOptions}, where it is tested; this only resolves the decoder's family and
+     * feature support and writes the keys.
      *
      * @param tryNumber attempt counter, starting at 0
-     * @return true if this attempt set options the previous one didn't. False means the options
-     *         are exhausted and a configuration failure now is a real failure.
+     * @param fps       the stream frame rate, for {@code KEY_OPERATING_RATE}
+     * @return true if this attempt set any options. False means the options are exhausted and a
+     *         configuration failure now is a real failure.
      */
-    public static boolean setDecoderLowLatencyOptions(MediaFormat videoFormat, MediaCodecInfo decoderInfo, int tryNumber) {
-        // Options here should be tried in the order of most to least risky. The decoder will use
-        // the first MediaFormat that doesn't fail in configure().
-
-        boolean setNewOption = false;
-
-        if (tryNumber < 1) {
-            // Official Android 11+ low latency option (KEY_LOW_LATENCY).
-            videoFormat.setInteger("low-latency", 1);
-            setNewOption = true;
-
-            // If this decoder officially supports FEATURE_LowLatency, we will just use that alone
-            // for try 0. Otherwise, we'll include it as best effort with other options.
-            if (decoderSupportsAndroidRLowLatency(decoderInfo, videoFormat.getString(MediaFormat.KEY_MIME))) {
-                return true;
-            }
+    public static boolean setDecoderLowLatencyOptions(MediaFormat videoFormat, MediaCodecInfo decoderInfo, int tryNumber, int fps) {
+        List<LowLatencyOptions.Option> options = LowLatencyOptions.forTry(tryNumber,
+                lowLatencyFamily(decoderInfo.getName()),
+                decoderSupportsAndroidRLowLatency(decoderInfo, videoFormat.getString(MediaFormat.KEY_MIME)),
+                fps);
+        for (LowLatencyOptions.Option option : options) {
+            videoFormat.setInteger(option.key(), option.value());
         }
-
-        if (tryNumber < 2) {
-            // MediaTek decoders don't use vendor-defined keys for low latency mode. Instead, they have a modified
-            // version of AOSP's ACodec.cpp which supports the "vdec-lowlatency" option. This option is passed down
-            // to the decoder as OMX.MTK.index.param.video.LowLatencyDecode.
-            //
-            // This option is also plumbed for Amazon Amlogic-based devices like the Fire TV 3. Not only does it
-            // reduce latency on Amlogic, it fixes the HEVC bug that causes the decoder to not output any frames.
-            // Unfortunately, it does the exact opposite for the Xiaomi MITV4-ANSM0, breaking it in the way that
-            // Fire TV was broken prior to vdec-lowlatency :(
-            //
-            // On Fire TV 3, vdec-lowlatency is translated to OMX.amazon.fireos.index.video.lowLatencyDecode.
-            //
-            // https://github.com/yuan1617/Framwork/blob/master/frameworks/av/media/libstagefright/ACodec.cpp
-            // https://github.com/iykex/vendor_mediatek_proprietary_hardware/blob/master/libomx/video/MtkOmxVdecEx/MtkOmxVdecEx.h
-            videoFormat.setInteger("vdec-lowlatency", 1);
-            setNewOption = true;
-        }
-
-        if (tryNumber < 3) {
-            if (MediaCodecHelper.decoderSupportsMaxOperatingRate(decoderInfo.getName())) {
-                videoFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE);
-                setNewOption = true;
-            }
-            else {
-                videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 0);
-                setNewOption = true;
-            }
-        }
-
-        // MediaCodec supports vendor-defined format keys using the "vendor.<extension name>.<parameter name>" syntax.
-        // These allow access to functionality that is not exposed through documented MediaFormat.KEY_* values.
-        // https://cs.android.com/android/platform/superproject/+/master:hardware/qcom/sdm845/media/mm-video-v4l2/vidc/common/inc/vidc_vendor_extensions.h;l=67
-        //
-        // MediaCodec vendor extension support was introduced in Android 8.0:
-        // https://cs.android.com/android/_/android/platform/frameworks/av/+/01c10f8cdcd58d1e7025f426a72e6e75ba5d7fc2
-        // Try vendor-specific low latency options
-        //
-        // NOTE: Update knownVendorLowLatencyOptions if you modify this code!
-        if (isDecoderInList(qualcommDecoderPrefixes, decoderInfo.getName())) {
-            // Examples of Qualcomm's vendor extensions for Snapdragon 845:
-            // https://cs.android.com/android/platform/superproject/+/master:hardware/qcom/sdm845/media/mm-video-v4l2/vidc/vdec/src/omx_vdec_extensions.hpp
-            // https://cs.android.com/android/_/android/platform/hardware/qcom/sm8150/media/+/0621ceb1c1b19564999db8293574a0e12952ff6c
-            //
-            // We will first try both, then try vendor.qti-ext-dec-low-latency.enable alone if that fails
-            if (tryNumber < 4) {
-                videoFormat.setInteger("vendor.qti-ext-dec-picture-order.enable", 1);
-                setNewOption = true;
-            }
-            if (tryNumber < 5) {
-                videoFormat.setInteger("vendor.qti-ext-dec-low-latency.enable", 1);
-                setNewOption = true;
-            }
-        }
-        else if (isDecoderInList(kirinDecoderPrefixes, decoderInfo.getName())) {
-            if (tryNumber < 4) {
-                // Kirin low latency options
-                // https://developer.huawei.com/consumer/cn/forum/topic/0202325564295980115
-                videoFormat.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-req", 1);
-                videoFormat.setInteger("vendor.hisi-ext-low-latency-video-dec.video-scene-for-low-latency-rdy", -1);
-                setNewOption = true;
-            }
-        }
-        else if (isDecoderInList(exynosDecoderPrefixes, decoderInfo.getName())) {
-            if (tryNumber < 4) {
-                // Exynos low latency option for H.264 decoder
-                videoFormat.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1);
-                setNewOption = true;
-            }
-        }
-        else if (isDecoderInList(amlogicDecoderPrefixes, decoderInfo.getName())) {
-            if (tryNumber < 4) {
-                // Amlogic low latency vendor extension
-                // https://github.com/codewalkerster/android_vendor_amlogic_common_prebuilt_libstagefrighthw/commit/41fefc4e035c476d58491324a5fe7666bfc2989e
-                videoFormat.setInteger("vendor.low-latency.enable", 1);
-                setNewOption = true;
-            }
-        }
-
-        return setNewOption;
+        return !options.isEmpty();
     }
 
     /**
@@ -600,7 +493,7 @@ public class MediaCodecHelper {
      *         skipping a thread hop. See {@link DirectSubmit} for why that is not always better.
      */
     public static boolean decoderCanDirectSubmit(String decoderName) {
-        return DirectSubmit.isSafeFor(decoderName) && !isExynos4Device();
+        return DirectSubmit.isSafeFor(decoderName);
     }
 
     /**
@@ -630,14 +523,8 @@ public class MediaCodecHelper {
     public static boolean decoderSupportsRefFrameInvalidationAvc(String decoderName, int videoHeight) {
         // A low-end-Snapdragon exclusion at 1080p stood here. It went with the GPU identification
         // in initialize(), which is the only thing that could ever have set the flag, and which
-        // could not identify a GPU either supported device actually has.
-
-        // This device seems to crash constantly at 720p, so try disabling
-        // RFI to see if we can get that under control.
-        if (Build.DEVICE.equals("b3") || Build.DEVICE.equals("b5")) {
-            return false;
-        }
-
+        // could not identify a GPU either supported device actually has. Upstream also excludes
+        // the Xperia Z5 family ("b3", "b5"), which crashed at 720p; those are phones.
         return isDecoderInList(refFrameInvalidationAvcPrefixes, decoderName);
     }
 
@@ -790,36 +677,8 @@ public class MediaCodecHelper {
         return str;
     }
     
-    private static MediaCodecInfo findPreferredDecoder() {
-        // This is a different algorithm than the other findXXXDecoder functions,
-        // because we want to evaluate the decoders in our list's order
-        // rather than MediaCodecList's order
-
-        if (!initialized) {
-            throw new IllegalStateException("MediaCodecHelper must be initialized before use");
-        }
-        
-        for (String preferredDecoder : preferredDecoders) {
-            for (MediaCodecInfo codecInfo : getMediaCodecList()) {
-                // Skip encoders
-                if (codecInfo.isEncoder()) {
-                    continue;
-                }
-                
-                // Check for preferred decoders
-                if (preferredDecoder.equalsIgnoreCase(codecInfo.getName())) {
-                    LimeLog.info("Preferred decoder choice is "+codecInfo.getName());
-                    return codecInfo;
-                }
-            }
-        }
-        
-        return null;
-    }
-
     private static boolean isCodecBlacklisted(MediaCodecInfo codecInfo) {
-        // Use the new isSoftwareOnly() function on Android Q
-        if (!SHOULD_BYPASS_SOFTWARE_BLOCK && codecInfo.isSoftwareOnly()) {
+        if (codecInfo.isSoftwareOnly()) {
             LimeLog.info("Skipping software-only decoder: "+codecInfo.getName());
             return true;
         }
@@ -868,21 +727,15 @@ public class MediaCodecHelper {
     }
     
     /**
-     * Picks the best decoder for a codec, in decreasing order of confidence: a decoder named in
-     * the preferred list, then one whose advertised capabilities check out, then simply the first
-     * one available if the capability queries themselves throw — which they do on some devices.
+     * Picks the best decoder for a codec: one whose advertised capabilities check out, or simply
+     * the first one available if the capability queries themselves throw — which they do on some
+     * devices.
      *
      * @param requiredProfile a {@link CodecProfileLevel} profile constant, or -1 for any
      * @return the chosen decoder, or null if there is none
      */
     public static MediaCodecInfo findProbableSafeDecoder(String mimeType, int requiredProfile) {
-        // First look for a preferred decoder by name
-        MediaCodecInfo info = findPreferredDecoder();
-        if (info != null) {
-            return info;
-        }
-        
-        // Now look for decoders we know are safe
+        // First look for decoders we know are safe
         try {
             // If this function completes, it will determine if the decoder is safe
             return findKnownSafeDecoder(mimeType, requiredProfile);
@@ -954,71 +807,5 @@ public class MediaCodecHelper {
         }
         
         return null;
-    }
-    
-    /**
-     * @return the contents of {@code /proc/cpuinfo}
-     * @throws Exception if it can't be read, which is increasingly common as the file gets locked
-     *                   down on newer Android versions
-     */
-    public static String readCpuinfo() throws Exception {
-        StringBuilder cpuInfo = new StringBuilder();
-        try (final BufferedReader br = new BufferedReader(new FileReader(new File("/proc/cpuinfo")))) {
-            for (;;) {
-                int ch = br.read();
-                if (ch == -1)
-                    break;
-                cpuInfo.append((char)ch);
-            }
-
-            return cpuInfo.toString();
-        }
-    }
-    
-    private static boolean stringContainsIgnoreCase(String string, String substring) {
-        return string.toLowerCase(Locale.ENGLISH).contains(substring.toLowerCase(Locale.ENGLISH));
-    }
-    
-    /**
-     * @return true if this is an Exynos 4 SoC, identified from {@code /proc/cpuinfo}. Its decoder
-     *         mishandles both direct submit and the constrained high profile flags, so it is
-     *         excluded from each.
-     */
-    public static boolean isExynos4Device() {
-        try {
-            // Try reading CPU info too look for 
-            String cpuInfo = readCpuinfo();
-            
-            // SMDK4xxx is Exynos 4 
-            if (stringContainsIgnoreCase(cpuInfo, "SMDK4")) {
-                LimeLog.info("Found SMDK4 in /proc/cpuinfo");
-                return true;
-            }
-            
-            // If we see "Exynos 4" also we'll count it
-            if (stringContainsIgnoreCase(cpuInfo, "Exynos 4")) {
-                LimeLog.info("Found Exynos 4 in /proc/cpuinfo");
-                return true;
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-        
-        try {
-            File systemDir = new File("/sys/devices/system");
-            File[] files = systemDir.listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    if (stringContainsIgnoreCase(f.getName(), "exynos4")) {
-                        LimeLog.info("Found exynos4 in /sys/devices/system");
-                        return true;
-                    }
-                }
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-        
-        return false;
     }
 }

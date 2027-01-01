@@ -197,6 +197,9 @@ public class NvHTTP {
         };
 
         httpClientLongConnectTimeout = new OkHttpClient.Builder()
+                // No connection is kept for the next request. OkHttp quietly repeats a request that
+                // fails on a kept one, and a launch must not be sent twice. Polling would gain nothing
+                // from it either, since every poll makes a new NvHTTP.
                 .connectionPool(new ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
                 .hostnameVerifier(hv)
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
@@ -477,15 +480,16 @@ public class NvHTTP {
         return getComputerDetails(getServerInfo(likelyOnline));
     }
 
-    // This hack is Android-specific but we do it on all platforms
-    // because it doesn't really matter
     /**
      * Installs a trust manager that accepts the host's pinned self-signed certificate, which
      * Android's default one will not.
+     *
+     * <p>In a new TLS context for every request, and that must stay. A context remembers its sessions
+     * and offers to resume them, and Sunshine cannot: it asks for a client certificate without setting
+     * a session ID context, and OpenSSL then fails the handshake ("session id context uninitialized").
+     * With a shared context the server info request would work and the launch after it would not.
      */
     private OkHttpClient performAndroidTlsHack(OkHttpClient client) {
-        // Doing this each time we create a socket is required
-        // to avoid the SSLv3 fallback that causes connection failures
         try {
             SSLContext sc = SSLContext.getInstance("TLS");
             sc.init(new KeyManager[] { keyManager }, new TrustManager[] { trustManager }, new SecureRandom());
