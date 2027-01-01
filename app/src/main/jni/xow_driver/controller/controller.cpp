@@ -47,7 +47,6 @@
 
 // Mapping pages of its profiles 1, 2 and 3 are 0x20, 0x22 and 0x24. In each, the four motor
 // strengths start at byte 28.
-#define PROFILE_COUNT 3
 #define PROFILE_FIRST_PAGE 0x20
 #define PROFILE_MOTORS_OFFSET 28
 #define PROFILE_MOTORS 4
@@ -514,16 +513,13 @@ void Controller::readProfiles()
         }
 
         std::fill(info.begin() + INFO_PROFILES, info.end(), -1);
+        awaitedProfile = 0;
     }
 
-    for (uint8_t i = 0; i < PROFILE_COUNT; i++)
+    // One at a time: asked for all three at once, the pad answers only the last
+    if (!readProfilePage(PROFILE_FIRST_PAGE))
     {
-        if (!readProfilePage(PROFILE_FIRST_PAGE + 2 * i))
-        {
-            Log::error("Failed to request profile %u", i + 1u);
-
-            return;
-        }
+        Log::error("Failed to request profile 1");
     }
 }
 
@@ -547,12 +543,29 @@ void Controller::profilePageReceived(uint8_t id, uint8_t page, uint8_t status, c
     Log::info("Profile %d: status 0x%02x, vibration grips %u %u, triggers %u %u", profile + 1,
               status, motors[1], motors[0], motors[3], motors[2]);
 
-    std::lock_guard<std::mutex> lock(infoMutex);
+    {
+        std::lock_guard<std::mutex> lock(infoMutex);
 
-    auto entry = info.begin() + INFO_PROFILES + profile * INFO_PROFILE_LENGTH;
+        auto entry = info.begin() + INFO_PROFILES + profile * INFO_PROFILE_LENGTH;
 
-    *entry = status;
-    std::copy(motors, motors + PROFILE_MOTORS, entry + 1);
+        *entry = status;
+        std::copy(motors, motors + PROFILE_MOTORS, entry + 1);
+
+        // A repeated answer must not ask for the next profile again
+        if (profile != awaitedProfile)
+        {
+            return;
+        }
+
+        awaitedProfile++;
+    }
+
+    const int next = profile + 1;
+
+    if (next < PROFILE_COUNT && !readProfilePage(PROFILE_FIRST_PAGE + 2 * next))
+    {
+        Log::error("Failed to request profile %d", next + 1);
+    }
 }
 
 std::array<int32_t, Controller::PAD_INFO_LENGTH> Controller::padInfo()

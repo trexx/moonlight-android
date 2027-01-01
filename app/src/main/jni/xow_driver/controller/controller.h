@@ -115,7 +115,8 @@ public:
     /*
      * Asks an Elite Series 2 for its three profiles, and does nothing on any other pad. What was known
      * of them is forgotten first, since the user may have selected another one. The answers arrive on
-     * the read thread and are kept for padInfo(). Sends over USB, so not for the UI thread.
+     * the read thread, which asks for the next one each time, and are kept for padInfo(). Sends over
+     * USB, so not for the UI thread.
      */
     void readProfiles();
 
@@ -124,7 +125,8 @@ public:
      * each profile the status byte of its page and the strengths of the right grip, left grip, right
      * trigger and left trigger motors. -1 where it has said nothing. PadInfo.java reads this layout.
      */
-    static constexpr size_t PAD_INFO_LENGTH = 4 + 3 * 5;
+    static constexpr int PROFILE_COUNT = 3;
+    static constexpr size_t PAD_INFO_LENGTH = 4 + PROFILE_COUNT * 5;
     std::array<int32_t, PAD_INFO_LENGTH> padInfo();
 
     /*
@@ -627,6 +629,8 @@ private:
     // See padInfo(). Written on the read thread and read on the UI thread, both under the mutex.
     std::mutex infoMutex;
     bool hasProfiles = false;
+    // The profile we have asked for, from 0, or PROFILE_COUNT when none is outstanding
+    int awaitedProfile = PROFILE_COUNT;
     std::array<int32_t, PAD_INFO_LENGTH> info = []
     {
         std::array<int32_t, PAD_INFO_LENGTH> unknown;

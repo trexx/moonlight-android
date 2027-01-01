@@ -4008,14 +4008,20 @@ neither does.
 
 Game menu, Controllers, Controller information: a row for each pad that our own Xbox driver runs, with its
 firmware version. An Elite Series 2 (`0b00`) also shows its selected profile, and says so if that profile
-has motors turned off. Nothing is written to the pad. **Not checked on a device yet.**
+has motors turned off. Nothing is written to the pad.
 
-Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures, the newest from firmware
-5.17, and the pad here has 5.23.6.0 on the adapter. So the first question is whether it answers at all.
+Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures of other firmware.
+
+*First try, Shield, 2027-01-01, Elite Series 2 on the adapter, firmware 5.23.6.0:* the pad answers, in the
+documented form. Asked for three profiles at once it answered only the last, and it sent that answer four
+times, 250 ms apart. They are now asked for one at a time, and the receipt we send back no longer calls the
+answer a system message. Neither change has been tried on the pad.
 
 - [ ] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
-      `Profile 3`, each with a status and four strengths. In a debug build, `Acknowledged: command 0x4d`
-      without those lines means that the pad got the request and answered in another form.
+      `Profile 3`, once each, with a status and four strengths. The same line four times means that the
+      pad still does not accept our receipt.
+- [ ] **Other messages are still accepted.** The receipt changed for every message a pad wants one for. The
+      guide button works, and a headset in the pad's jack is still found.
 - [ ] **The selected profile is right.** With no light, one, two and three lights on, the menu says `no
       profile selected`, 1, 2 and 3. After pressing the profile button, go back to Controllers and in again.
 - [ ] **The vibration is right.** Compare the strengths with Xbox Accessories on a PC. With the profile that
