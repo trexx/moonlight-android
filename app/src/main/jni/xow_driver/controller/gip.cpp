@@ -357,6 +357,14 @@ bool GipDevice::handlePacket(const Bytes &packet)
 
     const Bytes data(packet, headerLength);
 
+#ifdef _DEBUG
+    if (frame->command == CMD_ACKNOWLEDGE && data.size() >= sizeof(AcknowledgeData))
+    {
+        Log::debug("Acknowledged: command 0x%02x, sequence %u",
+                   data.toStruct<AcknowledgeData>()->command, frame->sequence);
+    }
+#endif
+
     // Data is 32-bit aligned, check for minimum size
     if (
         frame->command == CMD_ANNOUNCE &&
@@ -503,6 +511,14 @@ bool GipDevice::performRumble(RumbleData rumble)
     frame.type = TYPE_COMMAND;
     frame.sequence = getSequence();
     frame.length = sizeof(rumble);
+
+#ifdef _DEBUG
+    // Ask for a receipt, which handlePacket() logs. Nothing else tells a command that the pad ignores
+    // from one that never reached it.
+    frame.type = TYPE_ACK;
+    Log::debug("Rumble sent: sequence %u, left %u, right %u, triggers %u %u", frame.sequence,
+               rumble.left, rumble.right, rumble.leftTrigger, rumble.rightTrigger);
+#endif
 
     Bytes out;
 

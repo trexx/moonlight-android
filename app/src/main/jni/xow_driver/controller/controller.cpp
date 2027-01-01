@@ -119,7 +119,6 @@ Controller::Controller(
     SendPacket sendPacket,
     uint8_t ledBrightness
 ) : GipDevice(std::move(sendPacket)),
-    stopRumbleThread(false),
     ledPattern(ledBrightness == 0 ? LED_OFF : LED_ON), ledBrightness(ledBrightness),
     jvm(nullptr), jthis(nullptr) {}
 
@@ -138,12 +137,24 @@ Controller::~Controller()
         startThread.join();
     }
 
-    stopRumbleThread = true;
+    {
+        std::lock_guard<std::mutex> lock(rumbleMutex);
+
+        stopRumbleThread = true;
+    }
+
     rumbleCondition.notify_one();
 
     if (rumbleThread.joinable())
     {
         rumbleThread.join();
+    }
+
+    // A motor runs until it is told otherwise, and no host is left to do that. A pad on the adapter
+    // is switched off below, which stops its motors too.
+    if (!powerOffOnTeardown && !performRumble({}))
+    {
+        Log::error("Failed to stop the motors on teardown");
     }
 
     {
@@ -1920,20 +1931,29 @@ void Controller::processAudio()
 
 void Controller::processRumble()
 {
-    RumbleData rumble = {};
     std::unique_lock<std::mutex> lock(rumbleMutex);
 
-    while (!stopRumbleThread)
+    while (true)
     {
-        rumbleCondition.wait(lock);
+        // With a condition, so that a command queued while the last one was being sent is not missed.
+        // A missed stop would leave the motors running.
+        rumbleCondition.wait(lock, [this] { return stopRumbleThread || rumbleQueued; });
 
-        while (rumbleBuffer.get(rumble))
+        if (stopRumbleThread)
         {
-            performRumble(rumble);
-
-            // Delay rumble to work around firmware bug
-            std::this_thread::sleep_for(RUMBLE_DELAY);
+            return;
         }
+
+        RumbleData rumble = queuedRumble;
+        rumbleQueued = false;
+
+        // Not held while sending: the host's callback thread queues the next command under it
+        lock.unlock();
+        performRumble(rumble);
+
+        // Delay rumble to work around firmware bug
+        std::this_thread::sleep_for(RUMBLE_DELAY);
+        lock.lock();
     }
 }
 
@@ -1948,10 +1968,20 @@ void Controller::sendRumble() {
     rumble.right = RUMBLE_SCALE(this->rumbleRight);
     rumble.leftTrigger = RUMBLE_SCALE(this->rumbleTriggerLeft);
     rumble.rightTrigger = RUMBLE_SCALE(this->rumbleTriggerRight);
-    rumble.duration = 10;
-    rumble.repeat = 1;
 
-    rumbleBuffer.put(rumble);
+    // Until the next command, in effect: 2.55 s, 235 more times. The host sends one only when a level
+    // changes, so the 100 ms played twice that stood here cut every steady rumble off after 0.2 s.
+    // xone sends the same two values.
+    rumble.duration = 0xff;
+    rumble.repeat = 0xeb;
+
+    {
+        std::lock_guard<std::mutex> lock(rumbleMutex);
+
+        queuedRumble = rumble;
+        rumbleQueued = true;
+    }
+
     rumbleCondition.notify_one();
 }
 
