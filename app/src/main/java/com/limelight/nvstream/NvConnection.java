@@ -9,6 +9,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.os.Build;
+import android.os.Process;
 import android.os.SystemClock;
 
 import java.io.IOException;
@@ -256,6 +257,19 @@ public class NvConnection {
 
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
 
+        // The connection type probe resolves the host and opens a throwaway TCP connection to each
+        // address it gets, with a one-second timeout apiece, so it can cost a second or more per dead
+        // address on a host saved by name. Nothing it needs comes from the host's answers, so it runs
+        // during the HTTPS round trip below and is joined where its result is first used. If this
+        // attempt ends before that, the probe just finishes on its own.
+        Thread connectionTypeProbe = null;
+        final int[] probedConnectionType = new int[1];
+        if (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_AUTO) {
+            connectionTypeProbe = new Thread(() -> probedConnectionType[0] = detectServerConnectionType(),
+                    "ConnectionTypeProbe");
+            connectionTypeProbe.start();
+        }
+
         String serverInfo = h.getServerInfo(true);
         
         context.serverAppVersion = h.getServerVersion(serverInfo);
@@ -294,8 +308,14 @@ public class NvConnection {
         }
 
         // We will perform some connection type detection if the caller asked for it
-        if (context.streamConfig.getRemote() == StreamConfiguration.STREAM_CFG_AUTO) {
-            context.negotiatedRemoteStreaming = detectServerConnectionType();
+        if (connectionTypeProbe != null) {
+            try {
+                connectionTypeProbe.join();
+            } catch (InterruptedException e) {
+                // Nobody interrupts this thread
+                throw new InterruptedIOException();
+            }
+            context.negotiatedRemoteStreaming = probedConnectionType[0];
             context.negotiatedPacketSize =
                     context.negotiatedRemoteStreaming == StreamConfiguration.STREAM_CFG_REMOTE ?
                             1024 : context.streamConfig.getMaxPacketSize();
@@ -505,6 +525,19 @@ public class NvConnection {
 
     /** Has moonlight-core connect to the app that {@link #launch} started. */
     private void connect(AudioRenderer audioRenderer, VideoDecoderRenderer videoDecoderRenderer) {
+        // moonlight-common-c starts all its threads from LiStartConnection() on this one: VideoRecv,
+        // VideoDec without direct submit, AudioRecv, AudioDec, the control receiver and the input
+        // sender. A new pthread inherits its creator's nice value, and PltCreateThread() sets none, so
+        // this one call gives all of them their priority. At the default they ran eight levels below
+        // the renderer thread that presents what they deliver (THREAD_PRIORITY_URGENT_DISPLAY), so a
+        // busy frame could hold up the thread receiving the next one. Java threads are not affected:
+        // ART sets their nice value itself.
+        //
+        // DISPLAY (-4) and not URGENT_DISPLAY (-8): with direct submit the receive thread also
+        // decrypts, runs FEC and queues into the codec, and at -8 it could starve the codec's own
+        // threads on a four-core box. HARDWARE_TESTING.md section 46 has the checks.
+        Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY);
+
         // Only one connection can be going at once
         try {
             if (!slot.acquire()) {
