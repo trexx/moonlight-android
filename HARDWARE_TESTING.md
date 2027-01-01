@@ -562,6 +562,16 @@ half strength.
 - [ ] **Wired and wireless now feel the same** at the same in-game intensity. They did not
       before, and that is the clearest single check that both paths are right.
 - [ ] Trigger rumble (impulse motors) tracks the same way on a pad that has them.
+- [ ] **Rumble lasts as long as the game asks.** Hold the vibration button of a gamepad test page in the
+      host's browser for three seconds: the pad rumbles for three seconds and then stops. Each command used
+      to run for 0.2 s, and the host only sends one when a level changes. Also leave a stream while the pad
+      rumbles, once on the adapter and once on a cable: it must stop.
+- [x] **An Elite Series 2 on the adapter rumbles.** *Shield, 2027-01-01, `0b00`, firmware 5.23.6.0:* only
+      with no profile light on. With a profile selected the pad acknowledged the same commands and kept
+      its motors still, so look at the vibration strength stored in that profile (Xbox Accessories app on
+      a PC) before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
+      command 0x09` in logcat means that the pad got the command.
+- [ ] **The triggers stay still** on a pad with impulse triggers while only the grips rumble, and after.
 
 ### Duplicate controller over the wireless adapter
 

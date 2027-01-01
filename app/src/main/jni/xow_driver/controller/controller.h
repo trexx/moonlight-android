@@ -21,7 +21,6 @@
 #include <jni.h>
 
 #include "gip.h"
-#include "../utils/buffer.h"
 
 #include <atomic>
 #include <thread>
@@ -403,15 +402,17 @@ private:
     // Guarded by volumeMutex, like stopStartThread above and for the same reason
     bool stopVolumeThread = false;
 
-    /* Rumble buffer consumer */
+    /* Sends the newest rumble command; one that is replaced before its turn is never sent */
     void processRumble();
     void sendRumble();
 
-    std::atomic<bool> stopRumbleThread;
     std::thread rumbleThread;
     std::mutex rumbleMutex;
     std::condition_variable rumbleCondition;
-    Buffer<RumbleData> rumbleBuffer;
+    // All three guarded by rumbleMutex
+    bool stopRumbleThread = false;
+    bool rumbleQueued = false;
+    RumbleData queuedRumble = {};
 
     /* Audio producer/consumer, built on the same shape as the rumble pair above */
     void processAudio();
@@ -605,7 +606,13 @@ private:
     uint8_t batteryLevel = 0xff;
     uint8_t batteryCharge = 0xff;
     uint8_t powerLevel = 0xff;
-    uint16_t rumbleLeft, rumbleRight, rumbleTriggerLeft, rumbleTriggerRight;
+
+    // Zero until the host sets them. Every command carries all four, and a host that emulates an
+    // Xbox 360 pad never sets the triggers.
+    uint16_t rumbleLeft = 0;
+    uint16_t rumbleRight = 0;
+    uint16_t rumbleTriggerLeft = 0;
+    uint16_t rumbleTriggerRight = 0;
 
     uint32_t buttonStatus = 0;
     uint16_t triggerLeft = 0;

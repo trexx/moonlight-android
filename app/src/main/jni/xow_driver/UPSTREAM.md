@@ -62,6 +62,10 @@ clean copy. Differences from the baseline commit:
   0x64)". Upstream's `RUMBLE_MAX_POWER 100` was left behind unused when `controller/input.cpp`
   was removed; the new `RUMBLE_SCALE` macro uses it. xone reached the same value independently
   (`6ff332d`), having tried 255 in `dbc270b` and reverted it.
+* **Fixed** rumble duration in the same function: a command ran for 0.2 s, and the host only sends one
+  when a level changes. It now runs until the next command, as in xone, and the motors of a cabled pad
+  are stopped on teardown. The commands wait in a slot under `rumbleMutex`, so that none is missed.
+  `utils/buffer.h`, which held them before, is **removed**.
 * **Added** duplicate-association rejection in `Dongle::handleControllerConnect()`, with a
   `clientAddresses` array in `dongle.h` parallel to `controllers`. Upstream's
   `Mt76::associateClient()` allocates from a free-slot bitmask without comparing the requesting
@@ -145,6 +149,6 @@ clean copy. Differences from the baseline commit:
   The decision is in `Controller`, not in `GipDevice`: the GIP layer speaks a protocol where a
   sub-device sending input is meaningful, and it is only meaningless to a class modelling one pad.
 
-Files that are byte-identical to upstream (for example `utils/bytes.h` and `utils/buffer.h`) can be
+Files that are byte-identical to upstream (for example `utils/bytes.h`) can be
 refreshed directly; the rest need a manual three-way merge. `controller/gip.h` **was** in that list
 and no longer is — the fragment reassembly below had to add state to `GipDevice`.
