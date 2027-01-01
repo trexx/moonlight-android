@@ -568,8 +568,8 @@ half strength.
       rumbles, once on the adapter and once on a cable: it must stop.
 - [x] **An Elite Series 2 on the adapter rumbles.** *Shield, 2027-01-01, `0b00`, firmware 5.23.6.0:* only
       with no profile light on. With a profile selected the pad acknowledged the same commands and kept
-      its motors still, so look at the vibration strength stored in that profile (Xbox Accessories app on
-      a PC) before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
+      its motors still: that profile has its vibration strengths at 0. The game menu shows this, see
+      section 47; look there before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
       command 0x09` in logcat means that the pad got the command.
 - [ ] **The triggers stay still** on a pad with impulse triggers while only the grips rumble, and after.
 
@@ -4015,9 +4015,13 @@ Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures of
 *First try, Shield, 2027-01-01, Elite Series 2 on the adapter, firmware 5.23.6.0:* the pad answers, in the
 documented form. Asked for three profiles at once it answered only the last, and it sent that answer four
 times, 250 ms apart. They are now asked for one at a time, and the receipt we send back no longer calls the
-answer a system message. Neither change has been tried on the pad.
+answer a system message.
 
-- [ ] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
+*Second try, same day and pad:* all three answered, once each, within 50 ms. Profile 1 was the selected one
+with all four strengths at 0, which is why the pad did not rumble (section 6). Profiles 2 and 3 were at 100.
+Both readings of this try had profile 1 selected, so the change to another one has not been seen yet.
+
+- [x] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
       `Profile 3`, once each, with a status and four strengths. The same line four times means that the
       pad still does not accept our receipt.
 - [ ] **Other messages are still accepted.** The receipt changed for every message a pad wants one for. The
