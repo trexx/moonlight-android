@@ -477,6 +477,15 @@ protected:
     bool requestSerialNumber();
     bool requestIdentify(uint8_t id = 0);
 
+    /* Asks an Elite Series 2 for one page of its profiles; profilePageReceived() has the answer. */
+    bool readProfilePage(uint8_t page);
+
+    /*
+     * A profile page, PROFILE_PAGE_LENGTH bytes long. Bit 7 of the status is set if the page belongs
+     * to the profile that is selected on the pad.
+     */
+    virtual void profilePageReceived(uint8_t id, uint8_t page, uint8_t status, const uint8_t *data) {}
+
     /* Asks the device to use these formats. 'in' is capture, 'out' is what we render to it. */
     bool setAudioFormat(uint8_t id, AudioFormat in, AudioFormat out);
 

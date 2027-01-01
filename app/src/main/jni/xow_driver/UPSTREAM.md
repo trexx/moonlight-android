@@ -66,6 +66,9 @@ clean copy. Differences from the baseline commit:
   when a level changes. It now runs until the next command, as in xone, and the motors of a cabled pad
   are stopped on teardown. The commands wait in a slot under `rumbleMutex`, so that none is missed.
   `utils/buffer.h`, which held them before, is **removed**.
+* **Added** reading the profiles of an Elite Series 2 with vendor command 0x4d (`readProfiles()`), and
+  `padInfo()`, which hands them and the firmware version to the menu. The format comes from
+  `PROTOCOL.md` of xbelite2-configurator (MIT); no code was taken. It never writes to the pad.
 * **Added** duplicate-association rejection in `Dongle::handleControllerConnect()`, with a
   `clientAddresses` array in `dongle.h` parallel to `controllers`. Upstream's
   `Mt76::associateClient()` allocates from a free-slot bitmask without comparing the requesting

@@ -38,8 +38,18 @@ enum FrameCommand
     CMD_LED_MODE = 0x0a,
     CMD_EXTENDED = 0x1e,
     CMD_INPUT = 0x20,
+    CMD_ELITE_CONFIG = 0x4d,
     CMD_AUDIO_SAMPLES = 0x60,
 };
+
+// Elite Series 2 configuration, vendor command 0x4d. Not in MS-GIPUSB: worked out by others from
+// captures of Xbox Accessories (github.com/jamesboehmer/xbelite2-configurator, PROTOCOL.md). Read
+// only here. Sub-command 3 makes the pad save, and 1 writes a page; neither is ever sent.
+constexpr uint8_t ELITE_READ_PAGE = 0x02;
+// A page with the button mapping, motor strengths and colour of one profile
+constexpr uint8_t PROFILE_PAGE_LENGTH = 56;
+// Sub-command, status, page and length, ahead of the page itself
+constexpr size_t PROFILE_REPLY_HEADER = 4;
 
 // Different frame types
 // Command: controller doesn't respond
@@ -481,6 +491,17 @@ bool GipDevice::handlePacket(const Bytes &packet)
                          payloadLength - sizeof(identify->unknown));
     }
 
+    // Only ever an answer to readProfilePage(), so last
+    else if (
+        frame->command == CMD_ELITE_CONFIG &&
+        payloadLength >= PROFILE_REPLY_HEADER + PROFILE_PAGE_LENGTH &&
+        data.size() >= payloadLength &&
+        data[0] == ELITE_READ_PAGE &&
+        data[3] == PROFILE_PAGE_LENGTH
+    ) {
+        profilePageReceived(frame->deviceId, data[2], data[1], data.raw() + PROFILE_REPLY_HEADER);
+    }
+
     // Ignore any unknown packets
     return true;
 }
@@ -541,6 +562,25 @@ bool GipDevice::setLedMode(LedModeData mode)
 
     out.append(frame);
     out.append(mode);
+
+    return sendPacket(out);
+}
+
+bool GipDevice::readProfilePage(uint8_t page)
+{
+    Frame frame = {};
+
+    frame.command = CMD_ELITE_CONFIG;
+    frame.type = TYPE_ACK;
+    frame.sequence = getSequence();
+    frame.length = 3;
+
+    Bytes out;
+
+    out.append(frame);
+    out.append(ELITE_READ_PAGE);
+    out.append(page);
+    out.append(PROFILE_PAGE_LENGTH);
 
     return sendPacket(out);
 }

@@ -274,6 +274,21 @@ public class GipController extends AbstractController{
         forgetAudioDeviceNative(handle);
     }
 
+    /**
+     * Asks the pad for its profiles, if it has any we can read. The answers take a few tens of
+     * milliseconds and end up in {@link #getInfo()}. Blocks on USB, so not for the UI thread.
+     */
+    public void readProfiles() {
+        readProfilesNative(handle);
+    }
+
+    /** @return what the pad has said about itself so far. Cheap: sends nothing. */
+    public PadInfo getInfo() {
+        return PadInfo.parse(padInfoNative(handle));
+    }
+
+    native void readProfilesNative(long handle);
+    native int[] padInfoNative(long handle);
     native void registerNative(long handle);
     native void forgetAudioDeviceNative(long handle);
     native boolean setAudioEnabledNative(long handle, boolean enable);

@@ -4004,6 +4004,28 @@ neither does.
 
 ---
 
+## 47. Controller information in the game menu
+
+Game menu, Controllers, Controller information: a row for each pad that our own Xbox driver runs, with its
+firmware version. An Elite Series 2 (`0b00`) also shows its selected profile, and says so if that profile
+has motors turned off. Nothing is written to the pad. **Not checked on a device yet.**
+
+Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures, the newest from firmware
+5.17, and the pad here has 5.23.6.0 on the adapter. So the first question is whether it answers at all.
+
+- [ ] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
+      `Profile 3`, each with a status and four strengths. In a debug build, `Acknowledged: command 0x4d`
+      without those lines means that the pad got the request and answered in another form.
+- [ ] **The selected profile is right.** With no light, one, two and three lights on, the menu says `no
+      profile selected`, 1, 2 and 3. After pressing the profile button, go back to Controllers and in again.
+- [ ] **The vibration is right.** Compare the strengths with Xbox Accessories on a PC. With the profile that
+      mutes the pad, the menu says that vibration is off, or partly off.
+- [ ] **The pad is otherwise unaffected:** input, rumble and the guide button while the menu is opened ten
+      times in a row, and its profiles in Xbox Accessories afterwards.
+- [ ] **Any other Xbox pad** shows its firmware version and nothing about profiles.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -4045,6 +4067,7 @@ neither does.
 | §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
 | §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
 | §46 | Both boxes, a Pro Controller on a cable, an Xbox Wireless Adapter with a pad, and a pad with a gyro that Android handles |
+| §47 | An Elite Series 2 with known profiles, a PC with Xbox Accessories to compare, and any other Xbox pad |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |

@@ -16,7 +16,7 @@ import java.util.List;
  * {@code android.util.Log} and throws under the stubbed android.jar the JVM tests run against.
  *
  * <p>The menu is shown during a stream, so its row count is a cost the user pays mid-game: the
- * three controller options are one row that opens a submenu rather than three at the top level,
+ * controller options are one row that opens a submenu rather than several at the top level,
  * and that row is absent entirely when none of them applies.
  */
 public final class GameMenuLayout {
@@ -51,6 +51,7 @@ public final class GameMenuLayout {
         MOUSE_EMULATION,
         PAIR_XBOX,
         PAD_AUDIO,
+        PAD_INFO,
         BACK
     }
 
@@ -96,6 +97,9 @@ public final class GameMenuLayout {
         if (padAudioAvailable(state)) {
             rows.add(Row.PAD_AUDIO);
         }
+        if (state.hasGipPads()) {
+            rows.add(Row.PAD_INFO);
+        }
         rows.add(Row.BACK);
 
         return rows;
@@ -108,7 +112,8 @@ public final class GameMenuLayout {
      * offering a row that opens a screen holding only "Back" is worse than not offering it.
      */
     public static boolean hasControllerOptions(State state) {
-        return state.fromGamepad() || state.hasDongle() || padAudioAvailable(state);
+        // Pad audio needs a GIP pad too, so it is covered by the last
+        return state.fromGamepad() || state.hasDongle() || state.hasGipPads();
     }
 
     /** Pad audio needs a pad to send to and a format it can be converted into. */
@@ -120,7 +125,7 @@ public final class GameMenuLayout {
     public static final int PAD_UNNUMBERED = 0;
 
     /**
-     * The number a pad-audio row shows for a pad: the host's player number, so it is the number
+     * The number the pad rows show for a pad: the host's player number, so it is the number
      * the game on the host uses for that pad, and the same one the battery label along the
      * bottom of the screen uses. The rows used to count pads by their position in the driver's
      * list, which disagreed with both whenever an Android-enumerated pad held a slot.

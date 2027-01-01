@@ -8,6 +8,7 @@ import com.limelight.binding.audio.PadAudioSink;
 import com.limelight.binding.input.GameInputDevice;
 import com.limelight.binding.input.KeyboardTranslator;
 import com.limelight.binding.input.driver.GipController;
+import com.limelight.binding.input.driver.PadInfo;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.input.KeyboardPacket;
 import com.limelight.utils.DialogChain;
@@ -174,6 +175,80 @@ public class GameMenu {
         MenuDialog.pressKey(dialog, keyCode);
     }
 
+    /** A pad and the number to show for it, or {@link GameMenuLayout#PAD_UNNUMBERED}. */
+    private record NumberedPad(GipController controller, int number) {
+    }
+
+    /**
+     * The GIP pads, named by the host's player number - see {@link GameMenuLayout#padNumber} for
+     * why, and for the two cases that cannot be - and listed in that order, with any pad that has no
+     * number yet at the end.
+     */
+    private List<NumberedPad> numberedPads() {
+        List<GipController> controllers = game.getGipControllers();
+        List<NumberedPad> pads = new ArrayList<>();
+
+        // Number before sorting: the position fallback is the driver's order, which is this one
+        for (int i = 0; i < controllers.size(); i++) {
+            pads.add(new NumberedPad(controllers.get(i), GameMenuLayout.padNumber(
+                    game.isMultiControllerEnabled(), controllers.get(i).getPlayerNumber(), i + 1)));
+        }
+        pads.sort(Comparator.comparingInt(pad ->
+                pad.number() == GameMenuLayout.PAD_UNNUMBERED ? Integer.MAX_VALUE : pad.number()));
+
+        return pads;
+    }
+
+    private String padLabel(NumberedPad pad, String text) {
+        return pad.number() == GameMenuLayout.PAD_UNNUMBERED
+                ? game.getResources().getString(R.string.game_menu_pad_entry_unnumbered, text)
+                : game.getResources().getString(R.string.game_menu_pad_entry, pad.number(), text);
+    }
+
+    /**
+     * Shows what each pad has said about itself. Above all whether the profile selected on an Elite
+     * pad has its vibration turned off, which nothing else on the box or the host would reveal.
+     *
+     * <p>The profiles were asked for when the level above opened, and have arrived by the time anyone
+     * gets here. Selecting a row goes back there, which asks again.
+     */
+    private void showPadInfoMenu() {
+        List<MenuOption> options = new ArrayList<>();
+
+        for (NumberedPad pad : numberedPads()) {
+            options.add(new MenuOption(padLabel(pad, describe(pad.controller().getInfo())),
+                    this::showControllerMenu));
+        }
+        options.add(new MenuOption(getString(R.string.game_menu_back), this::showControllerMenu));
+
+        showMenuDialog(getString(R.string.game_menu_pad_info),
+                options.toArray(new MenuOption[0]), this::showControllerMenu);
+    }
+
+    private String describe(PadInfo info) {
+        List<String> parts = new ArrayList<>();
+
+        if (info.firmware() != null) {
+            parts.add(game.getResources().getString(
+                    R.string.game_menu_pad_info_firmware, info.firmware()));
+        }
+        if (info.profile() == PadInfo.PROFILE_NONE) {
+            parts.add(getString(R.string.game_menu_pad_info_no_profile));
+        }
+        else if (info.profile() != PadInfo.PROFILE_UNKNOWN) {
+            parts.add(game.getResources().getString(
+                    R.string.game_menu_pad_info_profile, info.profile()));
+        }
+        switch (info.vibration()) {
+            case OFF -> parts.add(getString(R.string.game_menu_pad_info_vibration_off));
+            case PARTLY_OFF -> parts.add(getString(R.string.game_menu_pad_info_vibration_partly_off));
+            case ON -> { }
+        }
+
+        return parts.isEmpty() ? getString(R.string.game_menu_pad_info_nothing)
+                : String.join(", ", parts);
+    }
+
     /**
      * Lists the paired pads with their current audio state, so one can be toggled mid-game.
      *
@@ -182,32 +257,14 @@ public class GameMenu {
      * bandwidth budget on a link shared with controller input, so it is worth showing rather
      * than letting a selection quietly do nothing.
      *
-     * <p>Pads are named by the host's player number - see {@link GameMenuLayout#padNumber} for
-     * why, and for the two cases that cannot be - and listed in that order, with any pad that
-     * has no number yet at the end.
+     * <p>Pads are in the order of {@link #numberedPads}.
      */
     private void showPadAudioMenu() {
-        List<GipController> controllers = game.getGipControllers();
         PadAudioSink sink = game.getPadAudioSink();
         List<MenuOption> options = new ArrayList<>();
-        boolean multiController = game.isMultiControllerEnabled();
 
-        // Number before sorting: the position fallback is the driver's order, which is this one
-        var numbers = new int[controllers.size()];
-        for (int i = 0; i < controllers.size(); i++) {
-            numbers[i] = GameMenuLayout.padNumber(multiController,
-                    controllers.get(i).getPlayerNumber(), i + 1);
-        }
-        var order = new ArrayList<Integer>();
-        for (int i = 0; i < controllers.size(); i++) {
-            order.add(i);
-        }
-        order.sort(Comparator.comparingInt(i ->
-                numbers[i] == GameMenuLayout.PAD_UNNUMBERED ? Integer.MAX_VALUE : numbers[i]));
-
-        for (int i : order) {
-            GipController controller = controllers.get(i);
-            int number = numbers[i];
+        for (NumberedPad pad : numberedPads()) {
+            GipController controller = pad.controller();
             boolean enabled = sink.isEnabled(controller);
 
             /*
@@ -245,11 +302,7 @@ public class GameMenu {
                 state = getString(R.string.game_menu_pad_audio_unavailable);
             }
 
-            String label = number == GameMenuLayout.PAD_UNNUMBERED
-                    ? game.getResources().getString(R.string.game_menu_pad_audio_entry_unnumbered, state)
-                    : game.getResources().getString(R.string.game_menu_pad_audio_entry, number, state);
-
-            options.add(new MenuOption(label, () -> game.togglePadAudio(controller)));
+            options.add(new MenuOption(padLabel(pad, state), () -> game.togglePadAudio(controller)));
         }
 
         // Only worth offering once a pad is actually taking audio - there is nothing to set the
@@ -379,6 +432,9 @@ public class GameMenu {
                 case PAD_AUDIO -> options.add(new MenuOption(
                         getString(R.string.game_menu_pad_audio), () -> showPadAudioMenu()));
 
+                case PAD_INFO -> options.add(new MenuOption(
+                        getString(R.string.game_menu_pad_info), () -> showPadInfoMenu()));
+
                 case BACK -> options.add(new MenuOption(
                         getString(R.string.game_menu_back), () -> showMenu()));
             }
@@ -388,13 +444,19 @@ public class GameMenu {
     }
 
     /**
-     * The controller options, which are three of the four things this fork added to the menu.
+     * The controller options, which are most of what this fork added to the menu.
      *
      * <p>They are a level down rather than at the top because the menu is shown mid-game, where
      * every row is between the user and Disconnect. The row that opens this is not offered at all
      * when none of its contents applies - see {@link GameMenuLayout#hasControllerOptions}.
      */
     private void showControllerMenu() {
+        // For showPadInfoMenu(). Off the main thread because it writes to USB.
+        List<GipController> pads = game.getGipControllers();
+        if (!pads.isEmpty()) {
+            new Thread(() -> pads.forEach(GipController::readProfiles)).start();
+        }
+
         showMenuDialog(getString(R.string.game_menu_controllers),
                 build(GameMenuLayout.controllerRows(layoutState())), this::showMenu);
     }

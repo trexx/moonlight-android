@@ -121,7 +121,8 @@ class GameMenuLayoutTest {
         @Test
         @DisplayName("orders the options the same way every time")
         void orderIsStable() {
-            assertEquals(List.of(Row.MOUSE_EMULATION, Row.PAIR_XBOX, Row.PAD_AUDIO, Row.BACK),
+            assertEquals(List.of(Row.MOUSE_EMULATION, Row.PAIR_XBOX, Row.PAD_AUDIO,
+                            Row.PAD_INFO, Row.BACK),
                     GameMenuLayout.controllerRows(new State(true, true, true, true)));
         }
 
@@ -144,6 +145,15 @@ class GameMenuLayoutTest {
         }
     }
 
+    @Test
+    @DisplayName("pad information needs a GIP pad and nothing else")
+    void padInfoNeedsAPad() {
+        assertTrue(GameMenuLayout.controllerRows(new State(false, false, true, false))
+                .contains(Row.PAD_INFO));
+        assertFalse(GameMenuLayout.controllerRows(new State(true, true, false, true))
+                .contains(Row.PAD_INFO));
+    }
+
     @Nested
     @DisplayName("hasControllerOptions")
     class HasControllerOptions {
@@ -154,11 +164,11 @@ class GameMenuLayoutTest {
                 "true,  false, false, false, true",
                 "false, true,  false, false, true",
                 "false, false, true,  true,  true",
-                // A pad with no convertible audio format is not, on its own, a reason to offer it.
-                "false, false, true,  false, false",
+                // Without a convertible audio format there is still the pad's information
+                "false, false, true,  false, true",
                 "true,  true,  true,  true,  true",
         })
-        @DisplayName("holds exactly when one of the three would be shown")
+        @DisplayName("holds exactly when one of the options would be shown")
         void matchesTheRows(boolean fromGamepad, boolean dongle, boolean pads,
                             boolean formatSupported, boolean expected) {
             assertEquals(expected, GameMenuLayout.hasControllerOptions(
