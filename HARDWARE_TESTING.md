@@ -566,12 +566,11 @@ half strength.
       host's browser for three seconds: the pad rumbles for three seconds and then stops. Each command used
       to run for 0.2 s, and the host only sends one when a level changes. Also leave a stream while the pad
       rumbles, once on the adapter and once on a cable: it must stop.
-- [ ] **An Elite Series 2 on the adapter rumbles at all.** On 2027-01-01 (Shield, `0b00`, firmware 5.23.6.0)
-      it did not. The host's requests reached the app and seven starts and seven stops were sent without an
-      error. A debug build now asks the pad for a receipt: `Rumble sent` followed by `Acknowledged: command
-      0x09` in logcat means that the pad got the command and ignored it. That is what this pad did, also
-      with the longer duration. Those commands had trigger levels of 81 and 59, which were never set by
-      anyone; they are 0 now, which has not been tried.
+- [x] **An Elite Series 2 on the adapter rumbles.** *Shield, 2027-01-01, `0b00`, firmware 5.23.6.0:* only
+      with no profile light on. With a profile selected the pad acknowledged the same commands and kept
+      its motors still, so look at the vibration strength stored in that profile (Xbox Accessories app on
+      a PC) before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
+      command 0x09` in logcat means that the pad got the command.
 - [ ] **The triggers stay still** on a pad with impulse triggers while only the grips rumble, and after.
 
 ### Duplicate controller over the wireless adapter
