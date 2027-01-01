@@ -1525,7 +1525,9 @@ bool GipDevice::acknowledgePacket(Frame frame)
     header.sequence = frame.sequence;
     header.length = sizeof(header) + 5;
 
-    frame.type = TYPE_REQUEST;
+    // Echo whether it was a system message. An Elite Series 2 did not take a receipt that called its
+    // vendor message 0x4d a system one, and sent the message three more times.
+    frame.type &= TYPE_REQUEST;
     frame.sequence = frame.length;
     frame.length = 0;
 
