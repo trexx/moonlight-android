@@ -1,6 +1,7 @@
 package com.limelight.binding.video;
 
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 
@@ -357,7 +358,17 @@ public class MediaCodecHelper {
         return false;
     }
 
+    // Answers per decoder name, for the life of the process. Asking means creating and releasing a real
+    // MediaCodec, which happened for HEVC and again for AV1 at every stream start. A decoder's vendor
+    // parameters do not change at runtime. Used on the main thread only, as a renderer is created.
+    private static final HashMap<String, Boolean> vendorLowLatencyProbeResults = new HashMap<>();
+
     private static boolean decoderSupportsKnownVendorLowLatencyOption(String decoderName) {
+        Boolean known = vendorLowLatencyProbeResults.get(decoderName);
+        if (known != null) {
+            return known;
+        }
+
         // It's only possible to probe vendor parameters on Android 12 and above.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaCodec testCodec = null;
@@ -370,12 +381,14 @@ public class MediaCodecHelper {
                     for (String knownLowLatencyOption : knownVendorLowLatencyOptions) {
                         if (supportedOption.equalsIgnoreCase(knownLowLatencyOption)) {
                             LimeLog.info(decoderName + " supports known low latency option: " + supportedOption);
+                            vendorLowLatencyProbeResults.put(decoderName, true);
                             return true;
                         }
                     }
                 }
+                vendorLowLatencyProbeResults.put(decoderName, false);
             } catch (Exception e) {
-                // Tolerate buggy codecs
+                // Tolerate buggy codecs. Not remembered: the decoder may only have been busy.
                 e.printStackTrace();
             } finally {
                 if (testCodec != null) {
