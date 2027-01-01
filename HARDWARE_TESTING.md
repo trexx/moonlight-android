@@ -3534,8 +3534,13 @@ against a 16.7 ms target.
 
 ## 45. Fixes from comparing other Moonlight forks
 
-Changes for gaps found by reading other forks, one heading each. None has been checked on a device.
-Run `./gradlew clean` before the first build with them: several change native flags or C code.
+Changes for gaps found by reading other forks, one heading each. Run `./gradlew clean` before the
+first build with them: several change native flags or C code.
+
+**Checked so far: three short streams on the Shield, 2027-01-01**, debug build of `453589bd`, from
+Turk-PC at 3840x2160x60, one in SDR and then two in HDR. What they showed is noted under the items
+below. An item is ticked only when all of it is done, on every box it names. Nothing has been checked
+on the Homatics.
 
 ### Unbuffered input reaches the window — the Shield
 
@@ -3549,7 +3554,7 @@ Robolectric (outside this repository), the old order left the window's setting a
 - [ ] **The setting is there.** During a stream:
       `adb shell dumpsys activity top | grep mUnbufferedInputSource`. `1f` is right. `0` means
       Android holds the events back until the next frame. Run it on the build before this one too,
-      where the Shield should say `0`.
+      where the Shield should say `0`. *(Shield, 2027-01-01: `1f`. The build before was not checked.)*
 - [ ] **It can be felt, or not.** The manifest also sets NVIDIA's `com.nvidia.immediateInput`, and
       nobody has checked whether that was already doing this job. Compare camera panning on a stick
       and with a mouse, old build against new.
@@ -3569,6 +3574,7 @@ anything on a healthy stream except compare a few numbers per frame.
       `0` on both boxes, and `Decoder has stopped returning frames` is not in the log. Include a still
       desktop for a few minutes, a stream started with a display mode switch, and a locked 30 fps
       game. A count above zero with a smooth picture means the detector is wrong, not the decoder.
+      *(Shield, 2027-01-01: `0` in two streams of one to two minutes. The hour is still to do.)*
 - [ ] **HDR toggles recover at once.** Section 15.3's twenty toggles. Before, the decode thread could
       sit out its 5-second limit while the renderer waited for it. No freeze should last longer than
       about half a second, and `Dequeue input buffer ran long` should not appear with thousands of
@@ -3628,18 +3634,23 @@ asks once and moves on, and the next frame waits for the buffer when it arrives.
 - [ ] **How often it matters.** Read `Input buffer not ready ahead of the frame:` in the summary after
       ten minutes of 4K60 at the highest bitrate in use. `0` or close to it means the decoder always
       had a buffer and this change does nothing on that box. A large number next to fewer
-      `Frame losses` than before is the improvement.
+      `Frame losses` than before is the improvement. *(Shield, 2027-01-01: 7 of 4,810 frames in SDR
+      and 1 of 4,282 in HDR, no losses. In the SDR stream `Dequeue input buffer ran long` came four
+      times, 20 to 151 ms, all in its first moments. Both streams were far shorter than ten minutes.)*
 - [ ] **The wait does not just move.** Where the count is high, the next frame waits for the buffer
       itself. `Enqueue to decoder` in a debug build's summary has that wait, and so has `End to end`.
 
 ### A frame larger than the decoder's input buffer — both boxes
 
 Such a frame used to crash the app. The decoder is now restarted with a larger buffer and the host is
-asked for a new keyframe. Neither box's own buffer size is known, so this may never have been reachable.
+asked for a new keyframe. The Shield's buffer turned out to be far larger than any frame seen so far;
+the Homatics' is not known. This may never have been reachable.
 
 - [ ] **Read `Largest frame / input buffer:`** in the summary on both boxes, once at 1080p and once at
       4K, each at the highest bitrate in use. Write the numbers down here. If the buffer is several
-      times the largest frame, there is nothing more to do.
+      times the largest frame, there is nothing more to do. *(Shield, 4K HEVC, 2027-01-01: 83,928 /
+      7,776,000 bytes in SDR, and 70,168 / 7,776,000 in HDR at 35 Mbps. Still to do there: 1080p, and
+      4K at the highest bitrate with a busy picture.)*
 - [ ] **Force it.** In a local build start with `requestedInputSize = 100_000`, which any 4K keyframe
       exceeds if the codec honours it. `does not fit the decoder's` should appear once, followed by
       `Codec recovery attempt: 1`, and the picture should come back within a second. If the codec
@@ -3664,7 +3675,7 @@ Shield keeps it.
       by going back to an older build, whose `End to end` leaves this part out. **If direct submit is
       faster and loses nothing on this network, go back to it:** delete the entry for good.
 - [ ] `Video decode unit queue overflow` is not in the log. It means the decoder fell 15 frames behind.
-- [ ] `Direct submit: false` in the summary here, `true` on the Shield.
+- [ ] `Direct submit: false` in the summary here, `true` on the Shield. *(Shield, 2027-01-01: `true`.)*
 
 ### No decoder restart at the start of an HDR stream — both boxes
 
@@ -3672,15 +3683,21 @@ Every HDR stream lost 4 to 5 frames in its first tenth of a second (section 28),
 HDR metadata arrives after the decoder has started and only a restart can apply it. The metadata of
 each host is now remembered and the decoder starts with it.
 
-The other way out, `perf/hdr-inband-metadata`, relies on decoders that read the metadata from the
-video itself, and must not be merged until a box is seen entering HDR that way. This does not depend
-on it: the decoder is still given the metadata, only earlier.
+The other way out was to skip the metadata on a decoder that reads it from the video itself. That was
+`perf/hdr-inband-metadata` (`eb928c04`), deleted unmerged on 2027-01-01. It took a decoder that
+publishes `hdr-static-info` without having been given it as proof. The Shield's decoder does that in an
+SDR stream too, so there it proves nothing, and the rule would have withheld the metadata on no
+evidence. Whether that decoder reads the metadata from the video is still unknown. What is done here
+does not depend on it: the decoder is still given the metadata, only earlier.
 
 - [ ] **Second stream from the same host, HDR on.** The summary should read
       `HDR metadata: remembered, restarts 0`, `Codec recovery attempt` should not be in the log, and
       `Frame losses` should be 0 at the start. The first stream still shows
-      `not remembered, restarts 1`.
+      `not remembered, restarts 1`. *(Shield, 2027-01-01: passed. The second stream read `remembered,
+      restarts 0`, with no recovery in the log and 0 of 4,282 frames lost. The first logged `Codec
+      recovery attempt: 1`; its summary had already left the log buffer.)*
 - [ ] **The TV enters HDR** in that second stream, and the picture looks the same as in the first.
+      *(Shield, 2027-01-01: the TV showed HDR. The two pictures were not compared.)*
 - [ ] **HDR switched off on the host between two streams.** One restart, a correct SDR picture, and
       `not remembered` in the stream after that.
 - [ ] **A different display on the host**, or a virtual one of another brightness: one restart, then none
@@ -3880,6 +3897,8 @@ Launch, resume and quit used to wait forever for the host's answer. They now giv
 
 - [ ] **Start a 4K stream.** The log's `Best display mode` says 3840x2160, not 4096x2160, and the TV's own
       information screen agrees. The picture fills the screen and nothing is cut off at the sides.
+      *(Shield, 2027-01-01: the log said 3840x2160. Not checked: the TV's information screen, and
+      whether this TV offers 4096x2160 at all.)*
 
 ### Sound comes back after the TV or receiver was switched — both boxes
 
