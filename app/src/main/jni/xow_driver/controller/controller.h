@@ -121,12 +121,13 @@ public:
     void readProfiles();
 
     /*
-     * What the pad has said about itself, for the menu. Four parts of the firmware version, then for
-     * each profile the status byte of its page and the strengths of the right grip, left grip, right
-     * trigger and left trigger motors. -1 where it has said nothing. PadInfo.java reads this layout.
+     * What the pad has said about itself, for the menu. Four parts of the firmware version, two of the
+     * hardware version, the vendor and product IDs, then for each profile the status byte of its page
+     * and the strengths of the right grip, left grip, right trigger and left trigger motors. -1 where
+     * it has said nothing. PadInfo.java reads this layout.
      */
     static constexpr int PROFILE_COUNT = 3;
-    static constexpr size_t PAD_INFO_LENGTH = 4 + PROFILE_COUNT * 5;
+    static constexpr size_t PAD_INFO_LENGTH = 8 + PROFILE_COUNT * 5;
     std::array<int32_t, PAD_INFO_LENGTH> padInfo();
 
     /*

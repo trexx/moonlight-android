@@ -4007,8 +4007,13 @@ neither does.
 ## 47. Controller information in the game menu
 
 Game menu, Controllers, Controller information: a row for each pad that our own Xbox driver runs, with its
-firmware version. An Elite Series 2 (`0b00`) also shows its selected profile, and says so if that profile
-has motors turned off. Nothing is written to the pad.
+firmware and hardware version and USB ID. An Elite Series 2 (`0b00`) also has a line for each profile: a
+full dot if it is the selected one, then the rumble strength of the left and right grip and trigger motors,
+0 to 100. Nothing is written to the pad.
+
+      Controller 1: FW 5.23.6.0 · HW 5.6 · 045e:0b00
+      ● 1 · Rumble L 0 · R 0 · LT 0 · RT 0
+      ○ 2 · Rumble L 100 · R 100 · LT 100 · RT 100
 
 Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures of other firmware.
 
@@ -4019,20 +4024,26 @@ answer a system message.
 
 *Second try, same day and pad:* all three answered, once each, within 50 ms. Profile 1 was the selected one
 with all four strengths at 0, which is why the pad did not rumble (section 6). Profiles 2 and 3 were at 100.
-Both readings of this try had profile 1 selected, so the change to another one has not been seen yet.
+The pad then reported 1, 2 and 3 as selected, one after the other. No reading without a profile yet.
 
 - [x] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
       `Profile 3`, once each, with a status and four strengths. The same line four times means that the
       pad still does not accept our receipt.
 - [ ] **Other messages are still accepted.** The receipt changed for every message a pad wants one for. The
-      guide button works, and a headset in the pad's jack is still found.
-- [ ] **The selected profile is right.** With no light, one, two and three lights on, the menu says `no
-      profile selected`, 1, 2 and 3. After pressing the profile button, go back to Controllers and in again.
-- [ ] **The vibration is right.** Compare the strengths with Xbox Accessories on a PC. With the profile that
-      mutes the pad, the menu says that vibration is off, or partly off.
+      guide button works, and a headset in the pad's jack is still found. What a guide press does is up to
+      the host (Steam, Game Bar), so check it on a gamepad test page there, where it is B16.
+      *Guide button, same day and pad:* twelve presses and releases, once each although the pad asks for a
+      receipt for them, and a gamepad test page on the host showed them (B16). Steam's Big Picture did
+      nothing with them, which is between Steam and the host.
+- [x] **The selected profile is followed.** With one, two and three lights on, the full dot is at 1, 2 and 3.
+      After pressing the profile button, go back to Controllers and in again.
+- [ ] **No light means no full dot.**
+- [ ] **The text fits** on both boxes: no line is cut off or wrapped.
+- [ ] **The strengths are right.** Compare them with Xbox Accessories on a PC, with a different value for
+      each motor.
 - [ ] **The pad is otherwise unaffected:** input, rumble and the guide button while the menu is opened ten
       times in a row, and its profiles in Xbox Accessories afterwards.
-- [ ] **Any other Xbox pad** shows its firmware version and nothing about profiles.
+- [ ] **Any other Xbox pad** shows one line, without profiles.
 
 ---
 

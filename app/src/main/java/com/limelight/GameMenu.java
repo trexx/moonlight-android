@@ -206,8 +206,8 @@ public class GameMenu {
     }
 
     /**
-     * Shows what each pad has said about itself. Above all whether the profile selected on an Elite
-     * pad has its vibration turned off, which nothing else on the box or the host would reveal.
+     * Shows what each pad has said about itself. Above all the rumble strengths of the profile selected
+     * on an Elite pad: at 0 the pad never rumbles, which nothing else on the box or the host reveals.
      *
      * <p>The profiles were asked for when the level above opened, and have arrived by the time anyone
      * gets here. Selecting a row goes back there, which asks again.
@@ -225,28 +225,22 @@ public class GameMenu {
                 options.toArray(new MenuOption[0]), this::showControllerMenu);
     }
 
+    /** The pad itself on one line, then a line for each profile, the selected one with a full dot. */
     private String describe(PadInfo info) {
-        List<String> parts = new ArrayList<>();
-
-        if (info.firmware() != null) {
-            parts.add(game.getResources().getString(
-                    R.string.game_menu_pad_info_firmware, info.firmware()));
-        }
-        if (info.profile() == PadInfo.PROFILE_NONE) {
-            parts.add(getString(R.string.game_menu_pad_info_no_profile));
-        }
-        else if (info.profile() != PadInfo.PROFILE_UNKNOWN) {
-            parts.add(game.getResources().getString(
-                    R.string.game_menu_pad_info_profile, info.profile()));
-        }
-        switch (info.vibration()) {
-            case OFF -> parts.add(getString(R.string.game_menu_pad_info_vibration_off));
-            case PARTLY_OFF -> parts.add(getString(R.string.game_menu_pad_info_vibration_partly_off));
-            case ON -> { }
+        if (info.firmware() == null) {
+            return getString(R.string.game_menu_pad_info_nothing);
         }
 
-        return parts.isEmpty() ? getString(R.string.game_menu_pad_info_nothing)
-                : String.join(", ", parts);
+        var text = new StringBuilder(game.getResources().getString(R.string.game_menu_pad_info_pad,
+                info.firmware(), info.hardware(), info.id()));
+        for (PadInfo.Profile profile : info.profiles()) {
+            text.append('\n').append(game.getResources().getString(R.string.game_menu_pad_info_profile,
+                    profile.selected() ? "●" : "○", profile.number(),
+                    profile.leftGrip(), profile.rightGrip(),
+                    profile.leftTrigger(), profile.rightTrigger()));
+        }
+
+        return text.toString();
     }
 
     /**

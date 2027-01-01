@@ -50,8 +50,8 @@
 #define PROFILE_FIRST_PAGE 0x20
 #define PROFILE_MOTORS_OFFSET 28
 #define PROFILE_MOTORS 4
-// Where the profiles start in padInfo(), after the firmware version, and how long each is
-#define INFO_PROFILES 4
+// Where the profiles start in padInfo(), after the versions and IDs, and how long each is
+#define INFO_PROFILES 8
 #define INFO_PROFILE_LENGTH (1 + PROFILE_MOTORS)
 #define DEVICE_NAME "Xbox One Wireless Controller"
 
@@ -319,6 +319,10 @@ void Controller::deviceAnnounced(uint8_t id, const AnnounceData *announce)
         info[1] = announce->firmwareVersion.minor;
         info[2] = announce->firmwareVersion.build;
         info[3] = announce->firmwareVersion.revision;
+        info[4] = announce->hardwareVersion.major;
+        info[5] = announce->hardwareVersion.minor;
+        info[6] = announce->vendorId;
+        info[7] = announce->productId;
         hasProfiles = announce->vendorId == VENDOR_MICROSOFT &&
                       announce->productId == PRODUCT_ELITE_2;
     }
