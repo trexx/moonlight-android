@@ -569,7 +569,10 @@ half strength.
 - [ ] **An Elite Series 2 on the adapter rumbles at all.** On 2027-01-01 (Shield, `0b00`, firmware 5.23.6.0)
       it did not. The host's requests reached the app and seven starts and seven stops were sent without an
       error. A debug build now asks the pad for a receipt: `Rumble sent` followed by `Acknowledged: command
-      0x09` in logcat means that the pad got the command and ignored it.
+      0x09` in logcat means that the pad got the command and ignored it. That is what this pad did, also
+      with the longer duration. Those commands had trigger levels of 81 and 59, which were never set by
+      anyone; they are 0 now, which has not been tried.
+- [ ] **The triggers stay still** on a pad with impulse triggers while only the grips rumble, and after.
 
 ### Duplicate controller over the wireless adapter
 

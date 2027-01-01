@@ -606,7 +606,13 @@ private:
     uint8_t batteryLevel = 0xff;
     uint8_t batteryCharge = 0xff;
     uint8_t powerLevel = 0xff;
-    uint16_t rumbleLeft, rumbleRight, rumbleTriggerLeft, rumbleTriggerRight;
+
+    // Zero until the host sets them. Every command carries all four, and a host that emulates an
+    // Xbox 360 pad never sets the triggers.
+    uint16_t rumbleLeft = 0;
+    uint16_t rumbleRight = 0;
+    uint16_t rumbleTriggerLeft = 0;
+    uint16_t rumbleTriggerRight = 0;
 
     uint32_t buttonStatus = 0;
     uint16_t triggerLeft = 0;
