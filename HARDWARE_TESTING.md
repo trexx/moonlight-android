@@ -568,8 +568,8 @@ half strength.
       rumbles, once on the adapter and once on a cable: it must stop.
 - [x] **An Elite Series 2 on the adapter rumbles.** *Shield, 2027-01-01, `0b00`, firmware 5.23.6.0:* only
       with no profile light on. With a profile selected the pad acknowledged the same commands and kept
-      its motors still, so look at the vibration strength stored in that profile (Xbox Accessories app on
-      a PC) before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
+      its motors still: that profile has its vibration strengths at 0. The game menu shows this, see
+      section 47; look there before looking at the driver. In a debug build, `Rumble sent` followed by `Acknowledged:
       command 0x09` in logcat means that the pad got the command.
 - [ ] **The triggers stay still** on a pad with impulse triggers while only the grips rumble, and after.
 
@@ -4004,6 +4004,49 @@ neither does.
 
 ---
 
+## 47. Controller information in the game menu
+
+Game menu, Controllers, Controller information: a row for each pad that our own Xbox driver runs, with its
+firmware and hardware version and USB ID. An Elite Series 2 (`0b00`) also has a line for each profile: a
+full dot if it is the selected one, then the rumble strength of the left and right grip and trigger motors,
+0 to 100. Nothing is written to the pad.
+
+      Controller 1: FW 5.23.6.0 · HW 5.6 · 045e:0b00
+      ● 1 · Rumble L 0 · R 0 · LT 0 · RT 0
+      ○ 2 · Rumble L 100 · R 100 · LT 100 · RT 100
+
+Reading a profile is not in MS-GIPUSB. Others worked it out from USB captures of other firmware.
+
+*First try, Shield, 2027-01-01, Elite Series 2 on the adapter, firmware 5.23.6.0:* the pad answers, in the
+documented form. Asked for three profiles at once it answered only the last, and it sent that answer four
+times, 250 ms apart. They are now asked for one at a time, and the receipt we send back no longer calls the
+answer a system message.
+
+*Second try, same day and pad:* all three answered, once each, within 50 ms. Profile 1 was the selected one
+with all four strengths at 0, which is why the pad did not rumble (section 6). Profiles 2 and 3 were at 100.
+The pad then reported 1, 2 and 3 as selected, one after the other. No reading without a profile yet.
+
+- [x] **The pad answers.** Open Controllers in the game menu: logcat has `Profile 1`, `Profile 2` and
+      `Profile 3`, once each, with a status and four strengths. The same line four times means that the
+      pad still does not accept our receipt.
+- [ ] **Other messages are still accepted.** The receipt changed for every message a pad wants one for. The
+      guide button works, and a headset in the pad's jack is still found. What a guide press does is up to
+      the host (Steam, Game Bar), so check it on a gamepad test page there, where it is B16.
+      *Guide button, same day and pad:* twelve presses and releases, once each although the pad asks for a
+      receipt for them, and a gamepad test page on the host showed them (B16). Steam's Big Picture did
+      nothing with them, which is between Steam and the host.
+- [x] **The selected profile is followed.** With one, two and three lights on, the full dot is at 1, 2 and 3.
+      After pressing the profile button, go back to Controllers and in again.
+- [ ] **No light means no full dot.**
+- [ ] **The text fits** on both boxes: no line is cut off or wrapped.
+- [ ] **The strengths are right.** Compare them with Xbox Accessories on a PC, with a different value for
+      each motor.
+- [ ] **The pad is otherwise unaffected:** input, rumble and the guide button while the menu is opened ten
+      times in a row, and its profiles in Xbox Accessories afterwards.
+- [ ] **Any other Xbox pad** shows one line, without profiles.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -4045,6 +4088,7 @@ neither does.
 | §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
 | §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
 | §46 | Both boxes, a Pro Controller on a cable, an Xbox Wireless Adapter with a pad, and a pad with a gyro that Android handles |
+| §47 | An Elite Series 2 with known profiles, a PC with Xbox Accessories to compare, and any other Xbox pad |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |

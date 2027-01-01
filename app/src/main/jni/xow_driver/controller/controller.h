@@ -22,6 +22,7 @@
 
 #include "gip.h"
 
+#include <array>
 #include <atomic>
 #include <thread>
 #include <mutex>
@@ -110,6 +111,24 @@ public:
      * @return true if the pad took it, or it was stored for startDevice() to send
      */
     bool setLed(uint8_t pattern, uint8_t brightness);
+
+    /*
+     * Asks an Elite Series 2 for its three profiles, and does nothing on any other pad. What was known
+     * of them is forgotten first, since the user may have selected another one. The answers arrive on
+     * the read thread, which asks for the next one each time, and are kept for padInfo(). Sends over
+     * USB, so not for the UI thread.
+     */
+    void readProfiles();
+
+    /*
+     * What the pad has said about itself, for the menu. Four parts of the firmware version, two of the
+     * hardware version, the vendor and product IDs, then for each profile the status byte of its page
+     * and the strengths of the right grip, left grip, right trigger and left trigger motors. -1 where
+     * it has said nothing. PadInfo.java reads this layout.
+     */
+    static constexpr int PROFILE_COUNT = 3;
+    static constexpr size_t PAD_INFO_LENGTH = 8 + PROFILE_COUNT * 5;
+    std::array<int32_t, PAD_INFO_LENGTH> padInfo();
 
     /*
      * Takes a global reference to thiz and resolves the callback methods once. Called from the
@@ -309,6 +328,7 @@ private:
     void statusReceived(uint8_t id, const StatusData *status) override;
     void guideButtonPressed(uint8_t id, const GuideButtonData *button) override;
     void serialNumberReceived(uint8_t id, const SerialData *serial) override;
+    void profilePageReceived(uint8_t id, uint8_t page, uint8_t status, const uint8_t *data) override;
     void inputReceived(uint8_t id, const InputData *input) override;
 
     /* @return whether a message addressed to 'id' is this pad's own; see the definition. */
@@ -606,6 +626,18 @@ private:
     uint8_t batteryLevel = 0xff;
     uint8_t batteryCharge = 0xff;
     uint8_t powerLevel = 0xff;
+
+    // See padInfo(). Written on the read thread and read on the UI thread, both under the mutex.
+    std::mutex infoMutex;
+    bool hasProfiles = false;
+    // The profile we have asked for, from 0, or PROFILE_COUNT when none is outstanding
+    int awaitedProfile = PROFILE_COUNT;
+    std::array<int32_t, PAD_INFO_LENGTH> info = []
+    {
+        std::array<int32_t, PAD_INFO_LENGTH> unknown;
+        unknown.fill(-1);
+        return unknown;
+    }();
 
     // Zero until the host sets them. Every command carries all four, and a host that emulates an
     // Xbox 360 pad never sets the triggers.

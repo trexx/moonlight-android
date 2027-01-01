@@ -186,6 +186,25 @@ namespace
         return out;
     }
 
+    void readProfilesNative(JNIEnv *env, jobject thiz, jlong handle)
+    {
+        auto *controller = (Controller *) handle;
+        controller->readProfiles();
+    }
+
+    jintArray padInfoNative(JNIEnv *env, jobject thiz, jlong handle)
+    {
+        auto *controller = (Controller *) handle;
+        const auto info = controller->padInfo();
+
+        jintArray out = env->NewIntArray((jsize) info.size());
+        if (out != nullptr) {
+            env->SetIntArrayRegion(out, 0, (jsize) info.size(), info.data());
+        }
+
+        return out;
+    }
+
     void queueAudioNative(JNIEnv *env, jobject thiz, jlong handle, jshortArray samples, jint count)
     {
         auto *controller = (Controller *) handle;
@@ -273,6 +292,8 @@ namespace
         {"sendRumble",              "(JSS)V",   (void *) sendRumble},
         {"sendrumbleTriggers",      "(JSS)V",   (void *) sendrumbleTriggers},
         {"setLedNative",            "(JII)Z",   (void *) setLedNative},
+        {"readProfilesNative",      "(J)V",     (void *) readProfilesNative},
+        {"padInfoNative",           "(J)[I",    (void *) padInfoNative},
     };
 
     const JNINativeMethod WIRED_METHODS[] = {

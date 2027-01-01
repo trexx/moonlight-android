@@ -40,6 +40,19 @@
 
 // Accessories use IDs greater than zero
 #define DEVICE_ID_CONTROLLER 0
+
+// The Elite Series 2, whose profiles can be read
+#define VENDOR_MICROSOFT 0x045e
+#define PRODUCT_ELITE_2 0x0b00
+
+// Mapping pages of its profiles 1, 2 and 3 are 0x20, 0x22 and 0x24. In each, the four motor
+// strengths start at byte 28.
+#define PROFILE_FIRST_PAGE 0x20
+#define PROFILE_MOTORS_OFFSET 28
+#define PROFILE_MOTORS 4
+// Where the profiles start in padInfo(), after the versions and IDs, and how long each is
+#define INFO_PROFILES 8
+#define INFO_PROFILE_LENGTH (1 + PROFILE_MOTORS)
 #define DEVICE_NAME "Xbox One Wireless Controller"
 
 #define INPUT_STICK_FUZZ 255
@@ -299,6 +312,21 @@ void Controller::deviceAnnounced(uint8_t id, const AnnounceData *announce)
         announce->hardwareVersion.minor
     );
 
+    {
+        std::lock_guard<std::mutex> lock(infoMutex);
+
+        info[0] = announce->firmwareVersion.major;
+        info[1] = announce->firmwareVersion.minor;
+        info[2] = announce->firmwareVersion.build;
+        info[3] = announce->firmwareVersion.revision;
+        info[4] = announce->hardwareVersion.major;
+        info[5] = announce->hardwareVersion.minor;
+        info[6] = announce->vendorId;
+        info[7] = announce->productId;
+        hasProfiles = announce->vendorId == VENDOR_MICROSOFT &&
+                      announce->productId == PRODUCT_ELITE_2;
+    }
+
     // Logged because the security version decides which handshake a pad expects, and because the
     // specification requires all three to be 1.0 - anything else is a device worth knowing about.
     Log::debug(
@@ -475,6 +503,80 @@ void Controller::serialNumberReceived(uint8_t id, const SerialData *serial)
     );
 
     Log::info("Serial number: %s", number.c_str());
+}
+
+void Controller::readProfiles()
+{
+    {
+        std::lock_guard<std::mutex> lock(infoMutex);
+
+        // Not started: a command sent in Arrival gets no answer, see startDevice()
+        if (!hasProfiles || !deviceStarted.load())
+        {
+            return;
+        }
+
+        std::fill(info.begin() + INFO_PROFILES, info.end(), -1);
+        awaitedProfile = 0;
+    }
+
+    // One at a time: asked for all three at once, the pad answers only the last
+    if (!readProfilePage(PROFILE_FIRST_PAGE))
+    {
+        Log::error("Failed to request profile 1");
+    }
+}
+
+void Controller::profilePageReceived(uint8_t id, uint8_t page, uint8_t status, const uint8_t *data)
+{
+    if (!isPrimary(id, "profile page"))
+    {
+        return;
+    }
+
+    const int profile = (page - PROFILE_FIRST_PAGE) / 2;
+
+    if (page < PROFILE_FIRST_PAGE || page % 2 != 0 || profile >= PROFILE_COUNT)
+    {
+        return;
+    }
+
+    const uint8_t *motors = data + PROFILE_MOTORS_OFFSET;
+
+    // HARDWARE_TESTING.md section 47 greps for this line
+    Log::info("Profile %d: status 0x%02x, vibration grips %u %u, triggers %u %u", profile + 1,
+              status, motors[1], motors[0], motors[3], motors[2]);
+
+    {
+        std::lock_guard<std::mutex> lock(infoMutex);
+
+        auto entry = info.begin() + INFO_PROFILES + profile * INFO_PROFILE_LENGTH;
+
+        *entry = status;
+        std::copy(motors, motors + PROFILE_MOTORS, entry + 1);
+
+        // A repeated answer must not ask for the next profile again
+        if (profile != awaitedProfile)
+        {
+            return;
+        }
+
+        awaitedProfile++;
+    }
+
+    const int next = profile + 1;
+
+    if (next < PROFILE_COUNT && !readProfilePage(PROFILE_FIRST_PAGE + 2 * next))
+    {
+        Log::error("Failed to request profile %d", next + 1);
+    }
+}
+
+std::array<int32_t, Controller::PAD_INFO_LENGTH> Controller::padInfo()
+{
+    std::lock_guard<std::mutex> lock(infoMutex);
+
+    return info;
 }
 
 #define SET_BUTTON_STATUS(flag, ok) do{ \
