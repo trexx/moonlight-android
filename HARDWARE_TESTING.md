@@ -3462,9 +3462,7 @@ Set the video codec to H.264 for these. The end-of-stream summary shows which de
 ## 44. Eight commits from the September latency audit
 
 Picked from `perf/audit-batch-3` onto main. They build and the unit tests pass; **nothing in this
-section has been checked on a device**. The audit's other commits are still on that branch, whose
-own notes for them are numbered 31 to 33 there and do not match the sections with those numbers
-here.
+section has been checked on a device**. Section 46 has the audit's other commits.
 
 ### AAudio when AudioTrack is denied the fast path — Homatics, then the Shield
 
@@ -3912,6 +3910,80 @@ With surround sound over HDMI, everything after such a switch used to be silent.
 
 ---
 
+## 46. The rest of the September latency audit
+
+The commits of `perf/audit-batch-3` that section 44 left out, adapted to the code they met. They build
+and the unit tests pass; **nothing in this section has been checked on a device**.
+
+### Vendor low-latency keys on the first attempt — both boxes
+
+A decoder that advertises `FEATURE_LowLatency` used to get `KEY_LOW_LATENCY` and nothing else. The first
+attempt now adds the vendor's key and `KEY_PRIORITY`; the second is what the first used to be. The
+Shield's decoders advertise it too, so there the change adds `KEY_PRIORITY`.
+
+- [ ] **Which attempt succeeds.** `Decoder configuration try: 0` in logcat with no `try: 1` after it. A
+      `try: 1` means that the box refused the new keys and is back where it was; record which box.
+- [ ] **Section 28's percentiles**, before and after, on the Homatics with H.264 first: its vendor key is
+      the one credited with lowering latency there.
+- [ ] `Input dequeues over 20 ms` in the end-of-stream summary is no higher than before. The Shield had
+      four of 20 to 151 ms at the start of a stream on 2027-01-01, before this change.
+
+### Native stream threads at `THREAD_PRIORITY_DISPLAY` — both boxes, the Homatics first
+
+- [ ] **They moved.** `adb shell ps -T -l -p $(adb shell pidof com.limelight.unofficial)` during a stream:
+      `VideoRecv`, `AudioRecv`, `AudioDec`, `ControlRecv` and `InputSend` show `NI` -4, the renderer -8.
+- [ ] **The slowest frames got faster:** section 28's p99 and maximum, before and after.
+- [ ] **The decoder did not lose out.** The receive thread also decrypts and repairs, and competes with
+      the codec's own threads. If section 28's time to the decoder rises, go back to 0.
+
+### Address probe alongside the server info request — both boxes
+
+- [ ] **The packet size is unchanged:** 1392 on the LAN, 1024 over a VPN. It comes from the probe.
+- [ ] **A launch is no slower**, from the tap to the first `Decoder configuration try`.
+
+### Unchanged USB reports are not sent — a Pro Controller on a cable
+
+- [ ] **Everything still arrives:** every button, stick and trigger, and nothing sticks after twenty fast
+      presses. At rest, the packet rate to the host's control port falls from about 120 a second to almost
+      nothing.
+- [ ] **Mouse mode with a stick held.** Hold a stick, switch to mouse mode (Start held) and back. The
+      character stops in mouse mode, and moves again after it without the stick having been let go.
+- [ ] **A pad connected before the stream starts** is there and works from the first press.
+- [ ] **Section 12's two-pad check:** an idle USB pad does not hide or undo the other pad's input.
+
+### Pad sensors off the main thread — a pad with a gyro that Android handles
+
+- [ ] Motion reaches a game that uses it, as before, and stops when the pad is unplugged.
+
+### Decoder probe remembered — the Homatics
+
+- [ ] `supports known low latency option` is logged once per decoder after the app starts, and not again
+      for the second stream.
+
+### Wireless frames: destination address compared in place — an Xbox Wireless Adapter
+
+- [ ] Pairing, connecting, disconnecting and input work with a pad on the adapter.
+
+### Dead code for phones, tablets and emulators — both boxes
+
+- [ ] **H.264, HEVC and AV1** each still choose the decoder they did before, and a stream recovers after
+      packet loss.
+- [ ] **Start+LB and Start+RB** still act as Select and Guide on a pad without those buttons, and a mouse
+      still clicks.
+
+### Not carried over
+
+- **One TLS context for all requests to a host.** It makes the client resume TLS sessions. Sunshine
+  asks for a client certificate but sets no session ID context, and OpenSSL then fails the second
+  handshake, so the launch would fail after the server info request. Reproduced on a PC with OpenSSL
+  4.0.4 and a server set up like Sunshine's, not with Sunshine itself.
+- **Keeping the HTTP connection open for three seconds.** Each poll makes its own `NvHTTP` with its own
+  pool, so polls would not share it, and OkHttp can repeat a request that fails on a reused connection:
+  a launch might be sent twice.
+- **Caching the codec list.** `MediaCodecList` already does that.
+
+---
+
 ## Hardware still needed
 
 | Needed for | Hardware |
@@ -3952,6 +4024,7 @@ With surround sound over HDMI, everything after such a switch used to be silent.
 | §33 | Either box with two or more paired hosts; the TV channel prompt needs a freshly paired host |
 | §44 | Both boxes for audio, the Homatics for ADPF, and a cabled Xbox One and Xbox 360 pad for the report buffer |
 | §45 input | The Shield, with a pad and a mouse that Android handles itself, not one on the USB driver |
+| §46 | Both boxes, a Pro Controller on a cable, an Xbox Wireless Adapter with a pad, and a pad with a gyro that Android handles |
 | §36 dongle | An Xbox Wireless Adapter and a pad, on either box |
 | §38 Wi-Fi locks | The Shield streaming over Wi-Fi, for the high-perf lock A/B |
 | §38 HDR | An HDR10 display on the Homatics, to compare the per-display and per-mode HDR types |
